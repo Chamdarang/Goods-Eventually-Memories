@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     ai_api_key: str = ""
     ai_model_name: str = "mock-multimodal-v1"
 
+    internal_api_key: str = ""
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
