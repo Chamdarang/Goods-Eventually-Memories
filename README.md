@@ -17,6 +17,11 @@
 - [AI 분석 출력 스키마 (ai-schema.md)](./docs/design/ai-schema.md)
 - [DB 스키마 설계 (db-schema.md)](./docs/design/db-schema.md)
 - [MVP API 명세 (api-spec.md)](./docs/design/api-spec.md)
+- [YUME(Spring Boot) 연동 설계 (yume-integration.md)](./docs/design/yume-integration.md)
+
+### 아키텍처 (`docs/architecture/`)
+- [전체 시스템 구조 (system-overview.md)](./docs/architecture/system-overview.md)
+- [비동기 큐 및 Redis·Celery 인프라 가이드 (async-queue-redis-celery.md)](./docs/architecture/async-queue-redis-celery.md)
 
 ### 단계별 구현 계획 (`docs/phases/`)
 - [Phase 0. 프로젝트 셋업 & 로컬 인프라](./docs/phases/phase-0-setup.md)

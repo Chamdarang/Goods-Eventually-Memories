@@ -193,3 +193,14 @@
   - AI 모델의 구조화 특징(`colors`, `materials`, `motif`, `visible_text`)은 좋은 이름과 태그를 제안하기 위한 내부 추론 재료로 `analysis_jobs.result_json`에 그대로 보존한다.
 - **배경/이유**:
   - 실제 사용 테스트 결과, 칩 형태의 `features`와 `tags`가 내용·역할이 중복되어 사용자 입력 피로만 높였다.
+
+---
+
+## DEC-015. YUME(Spring Boot) 연동은 서버 간 내부 API 호출(패턴 A)로 구성
+- **날짜**: 2026-12-09
+- **상태**: 확정
+- **결정 내용**:
+  - YUME(Spring Boot)와 GEM(FastAPI)은 DB를 공유하지 않고, 서버 간 HTTP API(`/api/v1/internal/analyses`)로 연동한다.
+  - 인증은 `X-Internal-Api-Key`(미설정 시 `503` 비활성) + `X-External-User-Id` 헤더를 사용하며, GEM 내부에 로그인 불가 섀도우 계정(`yume:<id>`)으로 매핑해 기존 Rate Limit·멱등성·소유권·만료 배치를 그대로 재사용한다.
+  - 조회 응답에 YUME `SpotPurchase` 호환 `yume_suggestion` (`kind`, `category`, `item_name`, `tags`, `needs_review`, `review_reason`)을 함께 반환한다.
+- **관련 문서**: [yume-integration.md](./yume-integration.md)
