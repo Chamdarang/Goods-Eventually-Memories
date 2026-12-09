@@ -12,24 +12,24 @@
 ## 작업 체크리스트
 
 ### Step 2-A. Mock AI 기반 비동기 파이프라인 완성 및 테스트
-- [ ] 서버 이미지 검증 유틸 (최대 2MB, WebP/JPEG/PNG, Pillow 실제 디코딩, 가로/세로 최대 2048px)
-- [ ] `StorageClient` 인터페이스 추상화 및 구현:
-  - [ ] `S3StorageClient` (`images/{user_id}/{job_id}.<ext>` 업로드, 삭제, 1시간 단기 Presigned GET URL 발급)
-  - [ ] 테스트·로컬 독립 실행용 `FakeStorageClient` (외부 S3 호출 없이 `pytest` 검증)
-- [ ] Redis Rate Limiter 구현 (사용자당 분당 5회 / 일 50회, KST 자정 리셋, Redis 장애 시 Fail-Closed `503`)
-- [ ] `POST /api/v1/analyses`:
-  - [ ] `Idempotency-Key` 우선 확인 (중복 요청 시 할당량 미차감 + 기존 `job_id` 반환)
-  - [ ] DB 저장 실패 및 동시 중복 요청 `UNIQUE` 충돌 시 자기 S3 객체 보상 삭제 (충돌 시 중복 차감된 Rate Limit 카운터 보상 + 기존 `job_id` 반환)
-  - [ ] DB `QUEUED(queued_at=NOW(), enqueued_at=NULL)` 커밋 → Celery 발행 → 조건부(`attempt_no`) `enqueued_at=NOW()` 업데이트
-- [ ] `AIAnalyzer` 인터페이스 추상화 + `MockAIAnalyzer` 및 Celery 분석 워커 구현:
-  - [ ] 선점 및 회차 발급 (`WHERE id=:id AND status='QUEUED' AND (next_retry_at IS NULL OR next_retry_at <= NOW())`, `attempt_no += 1`)
-  - [ ] 완료 시 Fencing 조건부 UPDATE (`WHERE id=:id AND status='PROCESSING' AND attempt_no=:my_attempt`)
-  - [ ] 일시 오류 지수 백오프 자동 재시도(최대 2회, `next_retry_at` 기록 + 워커가 Celery `countdown`으로 직접 재예약) 및 영구/일시 `retryable` 매핑
-  - [ ] 관측 메타데이터(`model_name`, `prompt_version`, `input/output_tokens`, `estimated_cost_usd`, `latency_ms`) 누적 기록
-- [ ] 조회·재시도 API 구현:
-  - [ ] `GET /api/v1/analyses/{job_id}` (소유권 검증, LLM 원본 → `suggestion` DTO 변환, `SAVED`/`EXPIRED` 처리)
-  - [ ] `GET /api/v1/analyses/pending` (만료 전 미저장 최근 10건 조회)
-  - [ ] `POST /api/v1/analyses/{job_id}/retry` (조건부 UPDATE로 경쟁 차단, 이전 오류/시각 초기화)
+- [x] 서버 이미지 검증 유틸 (최대 2MB, WebP/JPEG/PNG, Pillow 실제 디코딩, 가로/세로 최대 2048px)
+- [x] `StorageClient` 인터페이스 추상화 및 구현:
+  - [x] `S3StorageClient` (`images/{user_id}/{job_id}.<ext>` 업로드, 삭제, 1시간 단기 Presigned GET URL 발급)
+  - [x] 테스트·로컬 독립 실행용 `FakeStorageClient` (외부 S3 호출 없이 `pytest` 검증)
+- [x] Redis Rate Limiter 구현 (사용자당 분당 5회 / 일 50회, KST 자정 리셋, Redis 장애 시 Fail-Closed `503`)
+- [x] `POST /api/v1/analyses`:
+  - [x] `Idempotency-Key` 우선 확인 (중복 요청 시 할당량 미차감 + 기존 `job_id` 반환)
+  - [x] DB 저장 실패 및 동시 중복 요청 `UNIQUE` 충돌 시 자기 S3 객체 보상 삭제 (충돌 시 중복 차감된 Rate Limit 카운터 보상 + 기존 `job_id` 반환)
+  - [x] DB `QUEUED(queued_at=NOW(), enqueued_at=NULL)` 커밋 → Celery 발행 → 조건부(`attempt_no`) `enqueued_at=NOW()` 업데이트
+- [x] `AIAnalyzer` 인터페이스 추상화 + `MockAIAnalyzer` 및 Celery 분석 워커 구현:
+  - [x] 선점 및 회차 발급 (`WHERE id=:id AND status='QUEUED' AND (next_retry_at IS NULL OR next_retry_at <= NOW())`, `attempt_no += 1`)
+  - [x] 완료 시 Fencing 조건부 UPDATE (`WHERE id=:id AND status='PROCESSING' AND attempt_no=:my_attempt`)
+  - [x] 일시 오류 지수 백오프 자동 재시도(최대 2회, `next_retry_at` 기록 + 워커가 Celery `countdown`으로 직접 재예약) 및 영구/일시 `retryable` 매핑
+  - [x] 관측 메타데이터(`model_name`, `prompt_version`, `input/output_tokens`, `estimated_cost_usd`, `latency_ms`) 누적 기록
+- [x] 조회·재시도 API 구현:
+  - [x] `GET /api/v1/analyses/{job_id}` (소유권 검증, LLM 원본 → `suggestion` DTO 변환, `SAVED`/`EXPIRED` 처리)
+  - [x] `GET /api/v1/analyses/pending` (만료 전 미저장 최근 10건 조회)
+  - [x] `POST /api/v1/analyses/{job_id}/retry` (조건부 UPDATE로 경쟁 차단, 이전 오류/시각 초기화)
 
 ### Step 2-B. 멀티모달 AI 모델 비교 실험 & 실연동
 - [ ] 실제 굿즈 사진 15~30장 테스트셋 준비 (잘 찍힌 사진 + 고리/자석 안 보이는 애매한 사진 + 배경 복잡한 사진)

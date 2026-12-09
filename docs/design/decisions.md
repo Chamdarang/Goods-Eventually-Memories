@@ -78,7 +78,7 @@
   - 첫 버전부터 **아이디(`username`)/비밀번호 기반 로그인**을 포함한다. (이메일은 별도로 수집·저장하지 않으며, 가입 화면에 분실 시 복구 불가 안내를 표시한다.)
   - **JWT 이중 토큰**을 사용한다: Access Token(30분, `Authorization: Bearer`) + Refresh Token(7일, `HttpOnly` Cookie, `POST /api/v1/auth/refresh` 재발급). 로그인 API에는 브루트포스 방어 Rate Limit(IP/아이디당 분당 10회)을 적용한다.
   - AI 분석 API 비용 방어를 위해 사용자 기준 **분당 5회, 일 50회** Rate Limit을 적용한다.
-  - Rate Limit 차감은 **신규 분석 요청 및 사용자 수동 재시도**에만 적용하며, `Idempotency-Key` 중복 재전송과 워커 내부 자동 재시도는 차감하지 않는다. 일일 한도는 **KST(`Asia/Seoul`) 자정** 기준으로 초기화한다.
+  - Rate Limit 차감은 **신규 분석 요청 및 사용자 수동 재시도**에만 적용하며, `Idempotency-Key` 중복 재전송과 워커 내부 자동 재시도는 차감하지 않는다. 워커·복구 배치에서 최종 `FAILED`로 마감될 경우 일일 할당량은 1회 자동 환급한다(분당 제한은 DoS 방어용으로 유지). 일일 한도는 **KST(`Asia/Seoul`) 자정** 기준으로 초기화한다.
 - **배경/이유**:
   - 개인별 컬렉션 관리와 AI 분석 호출량 제한(비용 방어)을 위해 사용자 식별이 필요하다.
   - 기존 YUME 프로젝트의 사용자 정보 구조(아이디 기반, 이메일 미수집)와 일관성을 맞추고, 이메일 인증·개인정보 관리 복잡도를 줄이기 위해 아이디 로그인을 선택한다.
@@ -182,3 +182,14 @@
   - **보안·검증·목록 규칙**: 모든 리소스·Presigned URL 발급 시 본인 소유 검증(타인 리소스는 `404`), 서버 이미지 검증(최대 2MB, WebP/JPEG/PNG, Pillow 디코딩 + 최대 2048px), `goods_items` 저장 시 `NEEDS_REVIEW` 미허용(확정 8종 필수 선택), Refresh Token은 PostgreSQL(`refresh_tokens`, SHA-256 해시)에 저장해 로그아웃·재발급 시 무효화(Rotation), 목록 정렬 `created_at DESC, id DESC`, 태그 정규화(공백 trim·영문 소문자·40자·최대 10개·미사용 태그 미노출).
   - **인프라 장애 격리**: Redis 장애 시 분석 요청·재시도는 Fail-Closed(`503`)로 비용 폭주를 차단하되, 로그인·토큰 재발급·컬렉션 조회·수정·삭제는 모두 정상 동작한다. Celery 워커만 장애 시 요청은 큐에 적재되어 복구 시 자동 소화되며, 10분 초과 지연 시 `FAILED` 마감 후 수동 저장으로 우회할 수 있다.
 - **관련 문서**: [api-spec.md](./api-spec.md), [analysis-flow.md](./analysis-flow.md), [db-schema.md](./db-schema.md)
+
+---
+
+## DEC-014. 사용자 UI에서 외형 특징(`features`) 입력 제거 및 `이름·종류·태그·메모`로 단순화
+- **날짜**: 2026-12-09
+- **상태**: 확정
+- **결정 내용**:
+  - 등록·수정 폼과 컬렉션 상세 화면에서 `외형 특징(features)` 입력·표시를 제거하고 **`이름 · 종류 · 태그 · 메모`** 4가지로 단순화한다.
+  - AI 모델의 구조화 특징(`colors`, `materials`, `motif`, `visible_text`)은 좋은 이름과 태그를 제안하기 위한 내부 추론 재료로 `analysis_jobs.result_json`에 그대로 보존한다.
+- **배경/이유**:
+  - 실제 사용 테스트 결과, 칩 형태의 `features`와 `tags`가 내용·역할이 중복되어 사용자 입력 피로만 높였다.

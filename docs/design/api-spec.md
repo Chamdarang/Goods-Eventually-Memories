@@ -75,8 +75,10 @@ Base Path: `/api/v1`
 |---|---|---|---|
 | `POST` | `/analyses` | 리사이징 이미지 업로드 및 비동기 분석 요청 | `202 Accepted` |
 | `GET` | `/analyses/pending` | 미저장·만료 전인 내 최근 분석 작업 목록 조회 (재접속·타 기기 복구용) | `200 OK` |
+| `GET` | `/analyses/stats` | 내 분석 작업 성공률·평균 지연·토큰·추정 비용 통계 조회 | `200 OK` |
 | `GET` | `/analyses/{job_id}` | 분석 상태 및 AI 제안 결과 조회 (Short Polling) | `200 OK` |
 | `POST` | `/analyses/{job_id}/retry` | `FAILED`(`retryable=true`) 상태 작업 재시도 | `202 Accepted` |
+| `DELETE` | `/analyses/{job_id}` | 미저장 분석 작업 취소·폐기 (`EXPIRING` 선점·커밋 후 S3 삭제) | `204 No Content` |
 
 #### `POST /analyses`
 - **Content-Type**: `multipart/form-data`

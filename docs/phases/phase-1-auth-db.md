@@ -9,22 +9,22 @@
 - [decisions.md](../design/decisions.md) (`DEC-006`, `DEC-011`, `DEC-013`)
 
 ## 작업 체크리스트
-- [ ] SQLAlchemy 모델 6종 작성: `users`, `refresh_tokens`, `analysis_jobs`, `goods_items`, `tags`, `goods_item_tags`
-- [ ] Alembic 초기 마이그레이션 생성 및 적용:
-  - [ ] `analysis_jobs.status`, `goods_items.category` `CHECK` 제약
-  - [ ] `UNIQUE (user_id, idempotency_key)` 및 배치용 Partial Index 2종(`QUEUED`, `PROCESSING`)
-  - [ ] `goods_items.analysis_job_id` `UNIQUE` FK
-- [ ] 보안 유틸 구현:
-  - [ ] 비밀번호 해싱 (Argon2 또는 bcrypt)
-  - [ ] JWT Access Token (30분, Bearer) + Refresh Token (7일, HttpOnly Cookie, SHA-256 해시 DB 저장)
-  - [ ] 쿠키 `Secure` 속성은 환경변수(`COOKIE_SECURE`, 로컬 `false` / 운영 `true`)로 분기해 로컬 HTTP 개발 호환성 확보
-- [ ] 인증 API 구현:
-  - [ ] `POST /api/v1/auth/signup` (아이디 중복 `409` 처리)
-  - [ ] `POST /api/v1/auth/login` (로그인 분당 10회 Rate Limit, Redis 장애 시 Fail-Open)
-  - [ ] `POST /api/v1/auth/refresh` (단일 트랜잭션 내 `WHERE id=:jti AND revoked_at IS NULL AND expires_at > NOW()` 원자적 1회 소비 후 Rotation)
-  - [ ] `POST /api/v1/auth/logout` (`revoked_at` 갱신 + 쿠키 삭제)
-  - [ ] `GET /api/v1/auth/me` (오늘 남은 일일 분석 쿼터 포함, Redis 장애 시 `quota: null` 폴백)
-- [ ] 인증 단위·통합 테스트 작성 (가입, 로그인, 재발급 Rotation, 동시 재발급 차단, 로그아웃 후 재사용 차단)
+- [x] SQLAlchemy 모델 6종 작성: `users`, `refresh_tokens`, `analysis_jobs`, `goods_items`, `tags`, `goods_item_tags`
+- [x] Alembic 초기 마이그레이션 생성 및 적용:
+  - [x] `analysis_jobs.status`, `goods_items.category` `CHECK` 제약
+  - [x] `UNIQUE (user_id, idempotency_key)` 및 배치용 Partial Index 2종(`QUEUED`, `PROCESSING`)
+  - [x] `goods_items.analysis_job_id` `UNIQUE` FK
+- [x] 보안 유틸 구현:
+  - [x] 비밀번호 해싱 (Argon2)
+  - [x] JWT Access Token (30분, Bearer) + Refresh Token (7일, HttpOnly Cookie, SHA-256 해시 DB 저장)
+  - [x] 쿠키 `Secure` 속성은 환경변수(`COOKIE_SECURE`, 로컬 `false` / 운영 `true`)로 분기해 로컬 HTTP 개발 호환성 확보
+- [x] 인증 API 구현:
+  - [x] `POST /api/v1/auth/signup` (아이디 중복 `409` 처리)
+  - [x] `POST /api/v1/auth/login` (로그인 분당 10회 Rate Limit, Redis 장애 시 Fail-Open)
+  - [x] `POST /api/v1/auth/refresh` (단일 트랜잭션 내 `WHERE token_hash=:hash AND revoked_at IS NULL AND expires_at > NOW()` 원자적 1회 소비 후 Rotation)
+  - [x] `POST /api/v1/auth/logout` (`revoked_at` 갱신 + 쿠키 삭제)
+  - [x] `GET /api/v1/auth/me` (오늘 남은 일일 분석 쿼터 포함, Redis 장애 시 `quota: null` 폴백)
+- [x] 인증 단위·통합 테스트 작성 (가입, 로그인, 재발급 Rotation, 동시 재발급 차단, 로그아웃 후 재사용 차단)
 
 ## 완료 기준 (DoD)
 - Alembic 마이그레이션 `upgrade head` / `downgrade` 정상 동작
