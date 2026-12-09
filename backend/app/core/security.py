@@ -6,7 +6,7 @@ from uuid import UUID
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import Argon2Error
 
 from app.core.config import settings
 
@@ -18,9 +18,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    if not password_hash or not password_hash.startswith("$argon2"):
+        return False
     try:
         return _password_hasher.verify(password_hash, password)
-    except VerifyMismatchError:
+    except Argon2Error:
         return False
 
 

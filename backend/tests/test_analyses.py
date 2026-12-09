@@ -186,12 +186,15 @@ def test_rate_limit_minute_daily_kst_reset_and_redis_fail_closed(
     assert blocked.status_code == 429
     assert "Retry-After" in blocked.headers
 
-    # 일일 한도 초과 및 KST 자정 이후 리셋 단위 검증
+    # 일일 한도 초과 및 KST 자정 이후 리셋 단위 검증 (현재 시각과 겹치지 않는 미래 날짜 사용)
     monkeypatch.setattr(settings, "minute_analysis_limit", 100)
     monkeypatch.setattr(settings, "daily_analysis_limit", 2)
     uid = UUID(client.get("/api/v1/auth/me", headers=headers).json()["id"])
-    day1 = datetime(2026, 12, 9, 23, 59, 0, tzinfo=rate_limit.KST)
-    day2 = datetime(2026, 12, 10, 0, 0, 5, tzinfo=rate_limit.KST)
+    future_base = (datetime.now(rate_limit.KST) + timedelta(days=5)).replace(
+        hour=0, minute=0, second=5, microsecond=0
+    )
+    day1 = future_base - timedelta(minutes=1)
+    day2 = future_base
 
     rate_limit.consume_analysis_rate_limit(uid, now=day2)
     rate_limit.consume_analysis_rate_limit(uid, now=day2)
@@ -459,6 +462,12 @@ def test_analysis_stats_aggregates_user_metrics_and_isolates_others(
     assert body_a["total_output_tokens"] == 115
     assert body_a["total_estimated_cost_usd"] == "0.000250"
     assert len(body_a["by_model"]) == 1
+
+    # 사용자가 실패 작업 j2를 취소(삭제)하면 failed_count에서 제외됨
+    assert client.delete(f"/api/v1/analyses/{j2}", headers=headers_a).status_code == 204
+    stats_after_cancel = client.get("/api/v1/analyses/stats", headers=headers_a).json()
+    assert stats_after_cancel["failed_count"] == 0
+    assert stats_after_cancel["success_rate"] == 100.0
 
     # 유저 B는 0건 격리
     stats_b = client.get("/api/v1/analyses/stats", headers=headers_b).json()

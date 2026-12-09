@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { goodsApi, tagsApi } from '../api/client'
 import {
   CATEGORY_LABELS,
@@ -21,11 +21,13 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
   const [selectedCategory, setSelectedCategory] = useState<GoodsCategory | ''>('')
   const [selectedTag, setSelectedTag] = useState<string>('')
   const [searchText, setSearchText] = useState('')
+  const [committedQuery, setCommittedQuery] = useState('')
   const [page, setPage] = useState(1)
   const [total, setTotal] = useState(0)
   const [hasNext, setHasNext] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const fetchSeqRef = useRef(0)
 
   // 상세 / 수정 모달 state
   const [selectedDetail, setSelectedDetail] = useState<GoodsDetail | null>(null)
@@ -38,6 +40,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
   const [mutating, setMutating] = useState(false)
 
   async function fetchCollection() {
+    const seq = ++fetchSeqRef.current
     setLoading(true)
     setError(null)
     try {
@@ -45,26 +48,28 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
         goodsApi.list({
           category: selectedCategory,
           tag: selectedTag,
-          q: searchText,
+          q: committedQuery,
           page,
           size: 20,
         }),
         tagsApi.list(),
       ])
+      if (seq !== fetchSeqRef.current) return
       setItems(goodsRes.items)
       setTotal(goodsRes.pagination.total)
       setHasNext(goodsRes.pagination.has_next)
       setTags(tagsRes.items)
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return
       setError(err instanceof Error ? err.message : '컬렉션을 불러오지 못했습니다.')
     } finally {
-      setLoading(false)
+      if (seq === fetchSeqRef.current) setLoading(false)
     }
   }
 
   useEffect(() => {
     void fetchCollection()
-  }, [selectedCategory, selectedTag, page, refreshSignal])
+  }, [selectedCategory, selectedTag, committedQuery, page, refreshSignal])
 
   async function openDetail(goodsId: string) {
     try {
@@ -138,7 +143,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
             onSubmit={(e) => {
               e.preventDefault()
               setPage(1)
-              void fetchCollection()
+              setCommittedQuery(searchText.trim())
             }}
           >
             <input

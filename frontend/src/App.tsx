@@ -50,6 +50,7 @@ export default function App() {
 
   async function handleLogout() {
     await authApi.logout()
+    sessionStorage.removeItem('gem_active_analysis_job_id')
     setUser(null)
   }
 

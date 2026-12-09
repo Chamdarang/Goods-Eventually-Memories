@@ -197,10 +197,10 @@ def _handle_analysis_failure(
 
         return "retry_scheduled"
 
-    # 영구 오류 또는 재시도 한도 초과 → FAILED 마감 + 일일 할당량 1회 환급
+    # 영구 오류 또는 재시도 한도 초과 → FAILED 마감 + 원래 차감 날짜(queued_at) 기준 일일 할당량 1회 환급
     expires_at = now + timedelta(hours=24)
     with session_factory() as db:
-        refunded_user_id = db.execute(
+        refund_row = db.execute(
             update(AnalysisJob)
             .where(
                 AnalysisJob.id == job_id,
@@ -214,12 +214,13 @@ def _handle_analysis_failure(
                 completed_at=now,
                 expires_at=expires_at,
             )
-            .returning(AnalysisJob.user_id)
-        ).scalar_one_or_none()
+            .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+        ).first()
         db.commit()
 
-    if refunded_user_id is not None:
-        refund_daily_analysis_quota(refunded_user_id)
+    if refund_row is not None:
+        refunded_user_id, queued_at = refund_row
+        refund_daily_analysis_quota(refunded_user_id, now=queued_at)
         return "failed"
     return "fenced"
 

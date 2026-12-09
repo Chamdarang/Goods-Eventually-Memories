@@ -1,1 +1,0 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/api/client.ts","./src/components/authview.tsx","./src/components/cameramodal.tsx","./src/components/collectionview.tsx","./src/components/statsview.tsx","./src/components/uploadanalyzeview.tsx","./src/types/api.ts","./src/utils/imageresize.ts"],"version":"5.7.3"}

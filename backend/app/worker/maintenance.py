@@ -107,7 +107,7 @@ def run_reconcile_unqueued_jobs(
 
     for job_id, observed_attempt, observed_queued_at in stale_queued:
         with session_factory() as db:
-            refunded_user_id = db.execute(
+            refund_row = db.execute(
                 update(AnalysisJob)
                 .where(
                     AnalysisJob.id == job_id,
@@ -123,11 +123,12 @@ def run_reconcile_unqueued_jobs(
                     completed_at=current,
                     expires_at=current + timedelta(hours=24),
                 )
-                .returning(AnalysisJob.user_id)
-            ).scalar_one_or_none()
+                .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+            ).first()
             db.commit()
-            if refunded_user_id is not None:
-                refund_daily_analysis_quota(refunded_user_id)
+            if refund_row is not None:
+                refunded_user_id, queued_at = refund_row
+                refund_daily_analysis_quota(refunded_user_id, now=queued_at)
                 timed_out_count += 1
 
     # 2) 30초 이상 미발행(enqueued_at IS NULL) + 백오프 도달(next_retry_at <= now) → 재발행
@@ -211,7 +212,7 @@ def run_recover_stuck_jobs(
                 if updated.rowcount == 1:
                     requeued += 1
             else:
-                refunded_user_id = db.execute(
+                refund_row = db.execute(
                     update(AnalysisJob)
                     .where(
                         AnalysisJob.id == job_id,
@@ -226,11 +227,12 @@ def run_recover_stuck_jobs(
                         completed_at=current,
                         expires_at=current + timedelta(hours=24),
                     )
-                    .returning(AnalysisJob.user_id)
-                ).scalar_one_or_none()
+                    .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+                ).first()
                 db.commit()
-                if refunded_user_id is not None:
-                    refund_daily_analysis_quota(refunded_user_id)
+                if refund_row is not None:
+                    refunded_user_id, queued_at = refund_row
+                    refund_daily_analysis_quota(refunded_user_id, now=queued_at)
                     failed += 1
 
     return {"requeued": requeued, "failed": failed}

@@ -51,5 +51,19 @@ class Settings(BaseSettings):
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
+    def validate_runtime_safety(self) -> None:
+        if self.app_env.lower() == "production":
+            if (
+                not self.jwt_secret_key
+                or self.jwt_secret_key.startswith("change-me")
+                or len(self.jwt_secret_key) < 32
+            ):
+                raise RuntimeError("Production 환경에서는 32바이트 이상의 안전한 JWT_SECRET_KEY가 필요합니다.")
+            if not self.cookie_secure:
+                raise RuntimeError("Production 환경에서는 COOKIE_SECURE=true가 필수입니다.")
+            if self.storage_backend.lower() != "s3":
+                raise RuntimeError("Production 환경에서는 STORAGE_BACKEND=s3가 필수입니다.")
+
 
 settings = Settings()
+settings.validate_runtime_safety()

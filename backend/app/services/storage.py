@@ -1,11 +1,29 @@
+import hashlib
+import hmac
+import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from threading import Lock
+from urllib.parse import quote
 
 import boto3
 from botocore.exceptions import ClientError
 
 from app.core.config import BACKEND_DIR, settings
+
+_S3_NOT_FOUND_CODES = frozenset({"NoSuchKey", "404", "NotFound"})
+
+
+def sign_local_storage_url(key: str, exp: int) -> str:
+    msg = f"{key}:{exp}".encode("utf-8")
+    return hmac.new(settings.jwt_secret_key.encode("utf-8"), msg, hashlib.sha256).hexdigest()
+
+
+def verify_local_storage_signature(key: str, exp: int, sig: str) -> bool:
+    if exp < int(time.time()):
+        return False
+    expected = sign_local_storage_url(key, exp)
+    return hmac.compare_digest(expected, sig)
 
 
 class StorageClient(ABC):
@@ -82,7 +100,10 @@ class S3StorageClient(StorageClient):
             res = self._client.get_object(Bucket=self._bucket, Key=key)
             return res["Body"].read()
         except ClientError as exc:
-            raise FileNotFoundError(f"S3 object not found: {key}") from exc
+            err_code = str(exc.response.get("Error", {}).get("Code", ""))
+            if err_code in _S3_NOT_FOUND_CODES:
+                raise FileNotFoundError(f"S3 object not found: {key}") from exc
+            raise
 
     def delete_object(self, key: str) -> None:
         self._client.delete_object(Bucket=self._bucket, Key=key)
@@ -105,7 +126,7 @@ class LocalStorageClient(StorageClient):
 
     def _resolve(self, key: str) -> Path:
         target = (self._base_dir / key).resolve()
-        if not str(target).startswith(str(self._base_dir)):
+        if not target.is_relative_to(self._base_dir):
             raise ValueError("Invalid storage key")
         return target
 
@@ -127,8 +148,11 @@ class LocalStorageClient(StorageClient):
             target.unlink(missing_ok=True)
 
     def generate_presigned_get_url(self, key: str, expires_in: int | None = None) -> str:
-        _ = expires_in
-        return f"/api/v1/local-storage/{key}"
+        ttl = expires_in or settings.presigned_url_expire_seconds
+        exp = int(time.time()) + ttl
+        sig = sign_local_storage_url(key, exp)
+        encoded_key = quote(key, safe="/")
+        return f"/api/v1/local-storage/{encoded_key}?exp={exp}&sig={sig}"
 
 
 _fake_storage_singleton = FakeStorageClient()

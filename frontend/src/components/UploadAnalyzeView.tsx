@@ -45,6 +45,7 @@ export default function UploadAnalyzeView({
   const [activeJobId, setActiveJobId] = useState<string | null>(() =>
     sessionStorage.getItem(ACTIVE_JOB_STORAGE_KEY),
   )
+  const [pollNonce, setPollNonce] = useState(0)
   const [detail, setDetail] = useState<AnalysisDetail | null>(null)
   const [manualMode, setManualMode] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -58,6 +59,15 @@ export default function UploadAnalyzeView({
   const [saving, setSaving] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const formPopulatedForJob = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const resizeSeqRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // 미저장 분석 작업 목록 로드 (재접속·타 기기 복구용)
   async function loadPending() {
@@ -130,7 +140,9 @@ export default function UploadAnalyzeView({
           setActiveJobId(null)
           setDetail(null)
         } else {
-          setError(err instanceof Error ? err.message : '분석 상태를 불러오지 못했습니다.')
+          setError(err instanceof Error ? err.message : '분석 상태를 불러오지 못했습니다. 자동으로 다시 확인합니다...')
+          // 일시적 네트워크/5xx 오류 시 폴링을 영구 중단하지 않고 3초 백오프로 재시도
+          timer = window.setTimeout(() => void poll(), 3000)
         }
       }
     }
@@ -140,7 +152,7 @@ export default function UploadAnalyzeView({
       cancelled = true
       if (timer) window.clearTimeout(timer)
     }
-  }, [activeJobId])
+  }, [activeJobId, pollNonce])
 
   useEffect(() => {
     return () => {
@@ -149,16 +161,26 @@ export default function UploadAnalyzeView({
   }, [resized])
 
   const processSelectedFile = useCallback(async (file: File) => {
+    const seq = ++resizeSeqRef.current
     setError(null)
     setResizing(true)
     try {
       const next = await resizeImageTo1024(file)
+      // 언마운트되었거나 더 최신 파일 선택이 진행 중이면 생성된 Object URL 즉시 해제
+      if (!mountedRef.current || seq !== resizeSeqRef.current) {
+        URL.revokeObjectURL(next.previewUrl)
+        return
+      }
       setResized(next)
       setIdempotencyKey(crypto.randomUUID())
     } catch (err) {
-      setError(err instanceof Error ? err.message : '이미지 처리에 실패했습니다.')
+      if (mountedRef.current && seq === resizeSeqRef.current) {
+        setError(err instanceof Error ? err.message : '이미지 처리에 실패했습니다.')
+      }
     } finally {
-      setResizing(false)
+      if (mountedRef.current && seq === resizeSeqRef.current) {
+        setResizing(false)
+      }
     }
   }, [])
 
@@ -235,11 +257,9 @@ export default function UploadAnalyzeView({
       formPopulatedForJob.current = null
       setManualMode(false)
       setDetail({ ...detail, status: 'QUEUED', error: null })
-      await onRefreshMe()
-      // Polling 재시작 트리거
-      const id = detail.job_id
-      setActiveJobId(null)
-      window.setTimeout(() => setActiveJobId(id), 0)
+      // 쿼터 갱신 실패와 무관하게 Polling은 반드시 재시작 (화면 깜빡임 없이 pollNonce 증가)
+      void onRefreshMe().catch(() => {})
+      setPollNonce((n) => n + 1)
     } catch (err) {
       setError(err instanceof Error ? err.message : '재시도에 실패했습니다.')
     } finally {

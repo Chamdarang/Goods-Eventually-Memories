@@ -247,10 +247,12 @@ def update_goods(
     storage: StorageClient = Depends(get_storage_client),
 ) -> GoodsDetailResponse:
     item = db.scalar(
-        select(GoodsItem).where(
+        select(GoodsItem)
+        .where(
             GoodsItem.id == goods_id,
             GoodsItem.user_id == current_user.id,
         )
+        .with_for_update()
     )
     if item is None:
         raise AppException(

@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.errors import AppException
 from app.db.session import get_db
 from app.models.analysis_job import AnalysisJob
@@ -40,7 +41,7 @@ def _build_image_url(storage: StorageClient, job: AnalysisJob) -> str | None:
 
 
 @router.post("", response_model=AnalysisCreateResponse, status_code=status.HTTP_202_ACCEPTED)
-async def create_analysis(
+def create_analysis(
     image: UploadFile = File(...),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key", max_length=100),
     current_user: User = Depends(get_current_user),
@@ -67,8 +68,8 @@ async def create_analysis(
                 created_at=existing.created_at,
             )
 
-    # 2. 이미지 바이트 읽기 및 서버 검증 (2MB, WebP/JPEG/PNG, Pillow 디코딩, 최대 2048px)
-    raw_bytes = await image.read()
+    # 2. 제한 바이트(2MB + 1)까지만 읽어 메모리 DoS 방어 후 서버 검증
+    raw_bytes = image.file.read(settings.max_image_size_bytes + 1)
     validated = validate_uploaded_image(raw_bytes)
 
     # 3. 신규 요청에 대해서만 Redis Rate Limit 검사 및 차감 (Fail-Closed 503)
@@ -87,7 +88,7 @@ async def create_analysis(
             message="이미지 저장소에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
         )
 
-    # 5. DB에 QUEUED 커밋 (실패 또는 동시 UNIQUE 충돌 시 자기 S3 객체 및 쿼터 보상)
+    # 5. DB에 QUEUED 커밋 (커밋 전 실패·UNIQUE 충돌 시에만 자기 S3 객체 및 쿼터 보상)
     now = datetime.now(timezone.utc)
     job = AnalysisJob(
         id=job_id,
@@ -101,9 +102,10 @@ async def create_analysis(
         enqueued_at=None,
     )
     db.add(job)
+    committed = False
     try:
         db.commit()
-        db.refresh(job)
+        committed = True
     except IntegrityError:
         db.rollback()
         _compensate_unregistered_upload(storage, image_key, current_user.id)
@@ -124,8 +126,17 @@ async def create_analysis(
         raise
     except Exception:
         db.rollback()
-        _compensate_unregistered_upload(storage, image_key, current_user.id)
+        if not committed:
+            _compensate_unregistered_upload(storage, image_key, current_user.id)
         raise
+
+    # 커밋 완료 이후 refresh 실패는 절대 보상 삭제를 유발하지 않는다 (불변식 3)
+    created_at = now
+    try:
+        db.refresh(job)
+        created_at = job.created_at
+    except Exception:
+        pass
 
     # 6. Celery 발행 시도 (발행 예외 시 FAILED로 덮어쓰지 않고 QUEUED + enqueued_at=NULL 유지)
     try:
@@ -146,9 +157,9 @@ async def create_analysis(
 
     return AnalysisCreateResponse(
         job_id=job.id,
-        status=job.status,
-        image_url=storage.generate_presigned_get_url(job.image_key),
-        created_at=job.created_at,
+        status=AnalysisJobStatus.QUEUED.value,
+        image_url=storage.generate_presigned_get_url(image_key),
+        created_at=created_at,
     )
 
 
@@ -208,7 +219,14 @@ def get_analysis_stats(
     failed_expr = case(
         (
             (AnalysisJob.status == AnalysisJobStatus.FAILED.value)
-            | ((AnalysisJob.error_code.is_not(None)) & (AnalysisJob.result_json.is_(None))),
+            | (
+                AnalysisJob.status.in_(
+                    (AnalysisJobStatus.EXPIRING.value, AnalysisJobStatus.EXPIRED.value)
+                )
+                & AnalysisJob.result_json.is_(None)
+                & AnalysisJob.error_code.is_not(None)
+                & (AnalysisJob.error_code != "CANCELLED_BY_USER")
+            ),
             1,
         ),
         else_=0,
@@ -474,6 +492,9 @@ def cancel_analysis(
     image_key = job.image_key
     job.status = AnalysisJobStatus.EXPIRING.value
     job.expires_at = None
+    if job.result_json is None:
+        job.error_code = "CANCELLED_BY_USER"
+        job.error_message = None
     db.commit()
 
     try:
