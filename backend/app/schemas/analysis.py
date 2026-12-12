@@ -127,6 +127,21 @@ class AnalysisPendingListResponse(BaseModel):
     items: list[AnalysisPendingItem]
 
 
+class DuplicateCheckRequest(BaseModel):
+    sha256: str = Field(min_length=64, max_length=64, pattern=r"^[a-fA-F0-9]{64}$")
+
+
+class DuplicateGoodsInfo(BaseModel):
+    id: UUID
+    name: str
+    image_url: str
+
+
+class DuplicateCheckResponse(BaseModel):
+    exists: bool
+    goods: DuplicateGoodsInfo | None = None
+
+
 class ModelStatsItem(BaseModel):
     model_name: str
     count: int

@@ -164,3 +164,19 @@ export async function transformImageBlob(
     resizedSizeBytes: blob.size,
   }
 }
+
+/**
+ * 업로드 전 중복 감지를 위해 Blob의 SHA-256 hex 해시를 계산한다.
+ */
+export async function computeBlobSha256(blob: Blob): Promise<string | null> {
+  if (!window.crypto?.subtle) return null
+  try {
+    const buf = await blob.arrayBuffer()
+    const hashBuf = await window.crypto.subtle.digest('SHA-256', buf)
+    return Array.from(new Uint8Array(hashBuf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+  } catch {
+    return null
+  }
+}

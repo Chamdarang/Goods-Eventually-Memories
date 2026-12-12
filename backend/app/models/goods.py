@@ -41,6 +41,12 @@ class GoodsItem(Base):
             text("created_at DESC"),
             postgresql_where=text("is_favorite = true"),
         ),
+        Index(
+            "ix_goods_items_user_id_image_sha256",
+            "user_id",
+            "image_sha256",
+            postgresql_where=text("image_sha256 IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -53,6 +59,7 @@ class GoodsItem(Base):
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     category: Mapped[str] = mapped_column(String(30), nullable=False)
     image_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    image_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     features: Mapped[list[str]] = mapped_column(
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )

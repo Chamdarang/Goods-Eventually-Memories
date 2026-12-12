@@ -409,3 +409,35 @@ def test_goods_memory_fields_and_favorite_filter(
     favs_after = client.get("/api/v1/goods?favorite=true", headers=headers).json()["items"]
     assert favs_after == []
 
+
+def test_duplicate_image_sha256_detection(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    import hashlib
+
+    headers = _auth_header(client, "g_dup")
+    img_data = _img_bytes()
+    img_hash = hashlib.sha256(img_data).hexdigest()
+
+    # 저장 전에는 중복 없음
+    before = client.post("/api/v1/analyses/check-duplicate", headers=headers, json={"sha256": img_hash})
+    assert before.status_code == 200
+    assert before.json() == {"exists": False, "goods": None}
+
+    # 업로드 → 분석 → 굿즈 저장
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "dup-1")
+    created = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={"analysis_job_id": str(j1), "name": "중복감지 키링", "category": "KEYRING", "tags": []},
+    )
+    assert created.status_code == 201
+
+    # 동일 이미지 해시 재조회 시 기존 굿즈 반환
+    after = client.post("/api/v1/analyses/check-duplicate", headers=headers, json={"sha256": img_hash})
+    assert after.status_code == 200
+    body = after.json()
+    assert body["exists"] is True
+    assert body["goods"]["id"] == created.json()["id"]
+    assert body["goods"]["name"] == "중복감지 키링"
+

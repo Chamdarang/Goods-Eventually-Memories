@@ -91,6 +91,7 @@ erDiagram
 | `name` | `VARCHAR(100)` | NOT NULL | 사용자가 확인·수정한 최종 굿즈 이름 |
 | `category` | `VARCHAR(30)` | NOT NULL | 확정 8종 Enum (`KEYRING`, `MAGNET`, `BADGE`, `PAPER_GOODS`, `FIGURE`, `PLUSH`, `OMAMORI`, `OTHER`, `CHECK` 제약 — `NEEDS_REVIEW` 미허용) |
 | `image_key` | `VARCHAR(255)` | NOT NULL | S3 객체 키 (분석 작업 경로 그대로 참조) |
+| `image_sha256` | `VARCHAR(64)` | NULL | 업로드 이미지 SHA-256 해시 (중복 업로드 사전 감지용) |
 | `features` | `JSONB` | NOT NULL, DEFAULT `'[]'` | 확정된 외형 특징 목록 (`list[str]`) |
 | `memo` | `TEXT` | NULL | 간단한 메모 (선택) |
 | `acquired_date` | `DATE` | NULL | 획득/구매일 (선택, YUME `SpotPurchase.acquiredDate` 호환) |
@@ -103,6 +104,7 @@ erDiagram
 - `INDEX (user_id, created_at DESC)`: 내 컬렉션 최신순 페이징 조회 (정렬 비용 제거)
 - `INDEX (user_id, category, created_at DESC)`: 종류 필터 + 최신순 페이징 조회
 - `INDEX (user_id, created_at DESC) WHERE is_favorite = true`: 즐겨찾기 필터 고속 조회 (Partial Index)
+- `INDEX (user_id, image_sha256) WHERE image_sha256 IS NOT NULL`: 사용자별 동일 이미지 중복 사전 감지용 (Partial Index)
 
 ### ④ `tags` (사용자별 태그 사전)
 | 컬럼 | 타입 | 제약 | 설명 |

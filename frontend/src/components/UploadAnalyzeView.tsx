@@ -9,7 +9,12 @@ import {
   type QuotaInfo,
   type TagItem,
 } from '../types/api'
-import { resizeImageTo1024, transformImageBlob, type ResizedImageResult } from '../utils/imageResize'
+import {
+  computeBlobSha256,
+  resizeImageTo1024,
+  transformImageBlob,
+  type ResizedImageResult,
+} from '../utils/imageResize'
 import CameraModal from './CameraModal'
 
 const ACTIVE_JOB_STORAGE_KEY = 'gem_active_analysis_job_id'
@@ -18,6 +23,7 @@ const MAX_BATCH_FILES = 5
 interface QueuedImage extends ResizedImageResult {
   id: string
   idempotencyKey: string
+  duplicateGoods?: { id: string; name: string } | null
 }
 
 interface UploadAnalyzeViewProps {
@@ -214,10 +220,23 @@ export default function UploadAnalyzeView({
             for (const a of added) URL.revokeObjectURL(a.previewUrl)
             return
           }
+          let duplicateGoods: { id: string; name: string } | null = null
+          const sha256 = await computeBlobSha256(next.blob)
+          if (sha256) {
+            try {
+              const dupRes = await analysesApi.checkDuplicate(sha256)
+              if (dupRes.exists && dupRes.goods) {
+                duplicateGoods = { id: dupRes.goods.id, name: dupRes.goods.name }
+              }
+            } catch {
+              // 사전 중복 체크 실패는 업로드를 막지 않음
+            }
+          }
           added.push({
             ...next,
             id: crypto.randomUUID(),
             idempotencyKey: crypto.randomUUID(),
+            duplicateGoods,
           })
         }
         setResizedQueue((prev) => {
@@ -279,6 +298,18 @@ export default function UploadAnalyzeView({
         URL.revokeObjectURL(updated.previewUrl)
         return
       }
+      let duplicateGoods: { id: string; name: string } | null = null
+      const sha256 = await computeBlobSha256(updated.blob)
+      if (sha256) {
+        try {
+          const dupRes = await analysesApi.checkDuplicate(sha256)
+          if (dupRes.exists && dupRes.goods) {
+            duplicateGoods = { id: dupRes.goods.id, name: dupRes.goods.name }
+          }
+        } catch {
+          // ignore
+        }
+      }
       setResizedQueue((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item
@@ -287,6 +318,7 @@ export default function UploadAnalyzeView({
             ...updated,
             id: item.id,
             idempotencyKey: crypto.randomUUID(),
+            duplicateGoods,
           }
         }),
       )
@@ -640,6 +672,11 @@ export default function UploadAnalyzeView({
                 <p style={{ marginTop: 0 }}>
                   <strong>최적화 완료</strong>
                 </p>
+                {resizedQueue[0].duplicateGoods && (
+                  <div className="alert alert-warn" style={{ padding: '8px 12px', fontSize: '0.85rem' }}>
+                    이미 컬렉션에 동일한 사진이 등록되어 있습니다: <strong>{resizedQueue[0].duplicateGoods.name}</strong>
+                  </div>
+                )}
                 <p className="muted">
                   해상도: {resizedQueue[0].width} × {resizedQueue[0].height}px
                   <br />
@@ -747,7 +784,15 @@ export default function UploadAnalyzeView({
                     >
                       ×
                     </button>
-                    <div className="batch-thumb-meta">{formatKb(item.resizedSizeBytes)}</div>
+                    <div className="batch-thumb-meta">
+                      {item.duplicateGoods ? (
+                        <span style={{ color: 'var(--warn-text)', fontWeight: 700 }} title={`중복: ${item.duplicateGoods.name}`}>
+                          중복 사진
+                        </span>
+                      ) : (
+                        formatKb(item.resizedSizeBytes)
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>

@@ -42,6 +42,9 @@ Base Path: `/api/v1`
 | `POST` | `/auth/refresh` | Refresh Token 쿠키로 새 Access Token 발급 | `200 OK` |
 | `POST` | `/auth/logout` | 로그아웃 (Refresh Token 쿠키 만료·무효화) | `204 No Content` |
 | `GET` | `/auth/me` | 내 정보 및 오늘 남은 분석 횟수 조회 | `200 OK` |
+| `PATCH` | `/auth/me` | 프로필(닉네임) 변경 | `200 OK` |
+| `POST` | `/auth/change-password` | 비밀번호 변경 (타 기기 Refresh Token 일괄 폐기 후 현재 세션 재발급) | `200 OK` |
+| `DELETE` | `/auth/me` | 회원 탈퇴 (비밀번호 재확인 + `EXPIRING` 선점 후 S3/DB 일괄 정리) | `204 No Content` |
 
 #### `POST /auth/signup` 요청 예시
 ```json
@@ -74,6 +77,7 @@ Base Path: `/api/v1`
 | Method | Path | 설명 | 상태 코드 |
 |---|---|---|---|
 | `POST` | `/analyses` | 리사이징 이미지 업로드 및 비동기 분석 요청 | `202 Accepted` |
+| `POST` | `/analyses/check-duplicate` | 업로드 전 이미지 SHA-256 해시로 기존 컬렉션 중복 여부 사전 확인 | `200 OK` |
 | `GET` | `/analyses/pending` | 미저장·만료 전인 내 최근 분석 작업 목록 조회 (재접속·타 기기 복구용) | `200 OK` |
 | `GET` | `/analyses/stats` | 내 분석 작업 성공률·평균 지연·토큰·추정 비용 통계 조회 | `200 OK` |
 | `GET` | `/analyses/{job_id}` | 분석 상태 및 AI 제안 결과 조회 (Short Polling) | `200 OK` |

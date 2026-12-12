@@ -111,6 +111,7 @@ def create_goods(
         name=payload.name,
         category=category.value,
         image_key=job.image_key,
+        image_sha256=job.image_sha256,
         features=payload.features,
         memo=payload.memo,
         acquired_date=payload.acquired_date,

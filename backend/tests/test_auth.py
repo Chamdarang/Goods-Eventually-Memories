@@ -167,3 +167,73 @@ def test_login_rate_limit_and_redis_fail_open(
     )
     assert ok_res.status_code == 200
     assert "access_token" in ok_res.json()
+
+
+def test_profile_update_change_password_and_delete_account(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    from io import BytesIO
+    from PIL import Image
+    from sqlalchemy import select
+
+    from app.api.v1 import analyses as analyses_api
+    from app.models.analysis_job import AnalysisJob
+    from app.services.storage import FakeStorageClient, get_storage_client
+    from tests.conftest import TestingSessionLocal
+
+    access_token, old_refresh = _signup_and_login(client, username="acct_user")
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    # 1) 닉네임 변경
+    patched = client.patch("/api/v1/auth/me", headers=headers, json={"nickname": "새닉네임"})
+    assert patched.status_code == 200
+    assert patched.json()["nickname"] == "새닉네임"
+
+    # 2) 비밀번호 변경 → 기존 Refresh Token 폐기 + 새 토큰 발급
+    changed = client.post(
+        "/api/v1/auth/change-password",
+        headers=headers,
+        json={"current_password": "securePass123!", "new_password": "newSecurePass456!"},
+    )
+    assert changed.status_code == 200
+    new_access = changed.json()["access_token"]
+    new_headers = {"Authorization": f"Bearer {new_access}"}
+
+    client.cookies.set(REFRESH_COOKIE_NAME, old_refresh)
+    assert client.post("/api/v1/auth/refresh").status_code == 401
+
+    # 3) 이미지 업로드 후 회원 탈퇴 → S3 객체 및 DB 레코드 전체 정리
+    monkeypatch.setattr(analyses_api, "enqueue_analysis_task", lambda _jid: None)
+    buf = BytesIO()
+    Image.new("RGB", (100, 100), color=(40, 120, 200)).save(buf, format="WEBP")
+    up = client.post(
+        "/api/v1/analyses",
+        headers={**new_headers, "Idempotency-Key": "acct-del-1"},
+        files={"image": ("del.webp", buf.getvalue(), "image/webp")},
+    )
+    assert up.status_code == 202
+    job_id = up.json()["job_id"]
+
+    with TestingSessionLocal() as db:
+        img_key = db.scalar(select(AnalysisJob.image_key).where(AnalysisJob.id == job_id))
+        assert img_key is not None
+    storage = get_storage_client()
+    assert isinstance(storage, FakeStorageClient)
+    assert storage.exists(img_key)
+
+    # 잘못된 비밀번호로 탈퇴 시도 → 401
+    bad_del = client.request("DELETE", "/api/v1/auth/me", headers=new_headers, json={"password": "wrong!"})
+    assert bad_del.status_code == 401
+
+    # 정상 탈퇴 → 204 + S3 삭제 + 로그인 불가
+    ok_del = client.request(
+        "DELETE", "/api/v1/auth/me", headers=new_headers, json={"password": "newSecurePass456!"}
+    )
+    assert ok_del.status_code == 204
+    assert not storage.exists(img_key)
+
+    login_after = client.post(
+        "/api/v1/auth/login",
+        json={"username": "acct_user", "password": "newSecurePass456!"},
+    )
+    assert login_after.status_code == 401

@@ -218,3 +218,13 @@
   - 컬렉션 검색(`q`)은 `name`, `memo`, `acquired_place`, `tags.name` 통합 검색을 지원하고, `sort=latest|oldest|name` 정렬을 제공한다.
 - **배경/이유**:
   - GEM 단독 서비스의 "추억 기록" 사용성을 높이면서도, 추후 YUME 연동 시 별도 변환 손실 없이 날짜·장소 정보를 매핑할 수 있도록 필드 타입과 길이를 맞췄다.
+
+---
+
+## DEC-017. 계정 관리(탈퇴 시 S3 정합성), SHA-256 중복 감지, 관측성 보강
+- **날짜**: 2026-12-12
+- **상태**: 확정
+- **결정 내용**:
+  - **계정 관리**: `PATCH /api/v1/auth/me`(닉네임), `POST /api/v1/auth/change-password`(기존 모든 Refresh Token 폐기 + 현재 세션 재발급), `DELETE /api/v1/auth/me`(비밀번호 확인 → 본인 `analysis_jobs` `EXPIRING` 선점 커밋 → S3 일괄 삭제 → DB 레코드 삭제; S3 실패 시 `503` 반환해 재시도·배치 정리 보장).
+  - **중복 업로드 감지**: `analysis_jobs`/`goods_items`에 `image_sha256`을 저장하고, `POST /api/v1/analyses/check-duplicate`로 AI 호출·Rate Limit 차감 전 사전 경고(Soft Warning)를 제공한다.
+  - **운영 관측성**: `ContextVar` 기반 JSON 구조화 로깅(`X-Request-Id` / `job_id`)을 적용하고, `/api/v1/health`에 미발행·고착·만료중 큐 지표를 포함한다.

@@ -58,3 +58,24 @@ class UserMeResponse(BaseModel):
     username: str
     nickname: str | None
     quota: QuotaResponse | None
+
+
+class UpdateProfileRequest(BaseModel):
+    nickname: str | None = Field(default=None, max_length=50)
+
+    @field_validator("nickname")
+    @classmethod
+    def normalize_nickname(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        return trimmed or None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1, max_length=128)

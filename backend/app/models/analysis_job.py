@@ -49,6 +49,7 @@ class AnalysisJob(Base):
     image_key: Mapped[str] = mapped_column(String(255), nullable=False)
     image_mime_type: Mapped[str] = mapped_column(String(50), nullable=False)
     image_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    image_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     result_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
 
     retry_count: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")

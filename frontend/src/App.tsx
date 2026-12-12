@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { analysesApi, authApi, refreshAccessToken } from './api/client'
+import AccountModal from './components/AccountModal'
 import AuthView from './components/AuthView'
 import CollectionView from './components/CollectionView'
 import StatsView from './components/StatsView'
@@ -22,6 +23,7 @@ export default function App() {
   const [tab, setTabState] = useState<AppTab>(() => readTabFromUrl())
   const [collectionRefreshSignal, setCollectionRefreshSignal] = useState(0)
   const [pendingCount, setPendingCount] = useState(0)
+  const [accountOpen, setAccountOpen] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
@@ -155,7 +157,15 @@ export default function App() {
             </button>
           </nav>
           <div className="user-meta">
-            <span>{user.nickname || user.username}</span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '4px 8px', color: 'var(--text)' }}
+              onClick={() => setAccountOpen(true)}
+              title="계정 설정"
+            >
+              {user.nickname || user.username}
+            </button>
             {user.quota && (
               <span>
                 ({user.quota.daily_remaining}/{user.quota.daily_limit})
@@ -190,6 +200,21 @@ export default function App() {
         )}
         {tab === 'stats' && <StatsView />}
       </main>
+
+      {accountOpen && (
+        <AccountModal
+          user={user}
+          onClose={() => setAccountOpen(false)}
+          onUpdatedUser={(next) => setUser(next)}
+          onAccountDeleted={() => {
+            sessionStorage.removeItem('gem_active_analysis_job_id')
+            setAccountOpen(false)
+            setPendingCount(0)
+            setUser(null)
+          }}
+          onToast={showToast}
+        />
+      )}
 
       {toast && (
         <div className="toast" role="status" aria-live="polite">

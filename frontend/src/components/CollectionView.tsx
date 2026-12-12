@@ -64,6 +64,8 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const fetchSeqRef = useRef(0)
+  const lastFetchedAtRef = useRef<number>(Date.now())
+  const lastImageErrorRefreshAtRef = useRef<number>(0)
   const inFlightFavoriteIdsRef = useRef<Set<string>>(new Set())
   const selectedDetailIdRef = useRef<string | null>(null)
 
@@ -145,6 +147,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
       setTotal(goodsRes.pagination.total)
       setHasNext(goodsRes.pagination.has_next)
       setTags(tagsRes.items)
+      lastFetchedAtRef.current = Date.now()
     } catch (err) {
       if (seq !== fetchSeqRef.current) return
       setError(err instanceof Error ? err.message : '컬렉션을 불러오지 못했습니다.')
@@ -237,6 +240,42 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
   useEffect(() => {
     selectedDetailIdRef.current = selectedDetail?.id ?? null
   }, [selectedDetail])
+
+  const refreshDetailImageOnly = useCallback(async (goodsId: string) => {
+    try {
+      const fresh = await goodsApi.detail(goodsId)
+      setSelectedDetail((prev) => (prev && prev.id === goodsId ? { ...prev, image_url: fresh.image_url } : prev))
+    } catch {
+      // 이미지 URL 갱신 실패는 편집 중인 폼 상태를 건드리지 않음
+    }
+  }, [])
+
+  // 장시간 탭 방치 후 복귀 시 단기 Presigned URL 만료를 자동 갱신 (10분 기준)
+  useEffect(() => {
+    const STALE_URL_MS = 10 * 60 * 1000
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Date.now() - lastFetchedAtRef.current >= STALE_URL_MS) {
+        void fetchCollection()
+        if (selectedDetailIdRef.current) {
+          void refreshDetailImageOnly(selectedDetailIdRef.current)
+        }
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  })
+
+  function handleImageLoadError() {
+    const now = Date.now()
+    // 15초 쿨다운으로 무한 재조회 루프 방지
+    if (now - lastImageErrorRefreshAtRef.current < 15_000) return
+    lastImageErrorRefreshAtRef.current = now
+    void fetchCollection()
+    if (selectedDetailIdRef.current) {
+      void refreshDetailImageOnly(selectedDetailIdRef.current)
+    }
+  }
 
   async function toggleFavorite(goodsId: string, nextValue: boolean) {
     if (inFlightFavoriteIdsRef.current.has(goodsId)) return
@@ -497,7 +536,13 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
             {items.map((item) => (
               <article key={item.id} className="goods-card" onClick={() => void openDetail(item.id)}>
                 <div className="goods-thumb-wrap">
-                  <img src={item.image_url} alt={item.name} className="goods-thumb" loading="lazy" />
+                  <img
+                    src={item.image_url}
+                    alt={item.name}
+                    className="goods-thumb"
+                    loading="lazy"
+                    onError={handleImageLoadError}
+                  />
                   <button
                     type="button"
                     className={`favorite-fab ${item.is_favorite ? 'is-favorite' : ''}`}
@@ -589,6 +634,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
                 src={selectedDetail.image_url}
                 alt={selectedDetail.name}
                 style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
+                onError={handleImageLoadError}
               />
 
               {!editing ? (

@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -22,6 +23,9 @@ from app.schemas.analysis import (
     AnalysisPendingItem,
     AnalysisPendingListResponse,
     AnalysisStatsResponse,
+    DuplicateCheckRequest,
+    DuplicateCheckResponse,
+    DuplicateGoodsInfo,
     ModelStatsItem,
     is_error_retryable,
     to_suggestion,
@@ -90,6 +94,7 @@ def create_analysis(
 
     # 5. DB에 QUEUED 커밋 (커밋 전 실패·UNIQUE 충돌 시에만 자기 S3 객체 및 쿼터 보상)
     now = datetime.now(timezone.utc)
+    image_sha256 = hashlib.sha256(validated.data).hexdigest()
     job = AnalysisJob(
         id=job_id,
         user_id=current_user.id,
@@ -98,6 +103,7 @@ def create_analysis(
         image_key=image_key,
         image_mime_type=validated.mime_type,
         image_size_bytes=validated.size_bytes,
+        image_sha256=image_sha256,
         queued_at=now,
         enqueued_at=None,
     )
@@ -169,6 +175,36 @@ def _compensate_unregistered_upload(storage: StorageClient, image_key: str, user
     except Exception:
         pass
     refund_analysis_rate_limit(user_id)
+
+
+@router.post("/check-duplicate", response_model=DuplicateCheckResponse)
+def check_duplicate_image(
+    payload: DuplicateCheckRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: StorageClient = Depends(get_storage_client),
+) -> DuplicateCheckResponse:
+    """업로드 전 동일한 이미지 해시(SHA-256)의 기존 컬렉션 굿즈 존재 여부를 사전 확인."""
+    normalized_hash = payload.sha256.lower()
+    existing = db.scalar(
+        select(GoodsItem)
+        .where(
+            GoodsItem.user_id == current_user.id,
+            GoodsItem.image_sha256 == normalized_hash,
+        )
+        .order_by(GoodsItem.created_at.desc())
+        .limit(1)
+    )
+    if existing is None:
+        return DuplicateCheckResponse(exists=False, goods=None)
+    return DuplicateCheckResponse(
+        exists=True,
+        goods=DuplicateGoodsInfo(
+            id=existing.id,
+            name=existing.name,
+            image_url=storage.generate_presigned_get_url(existing.image_key),
+        ),
+    )
 
 
 @router.get("/pending", response_model=AnalysisPendingListResponse)

@@ -1,7 +1,8 @@
+import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -16,17 +17,25 @@ from app.core.security import (
     verify_password,
 )
 from app.db.session import get_db
+from app.models.analysis_job import AnalysisJob
+from app.models.enums import AnalysisJobStatus
+from app.models.goods import GoodsItem, Tag
 from app.models.user import RefreshToken, User
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    DeleteAccountRequest,
     LoginRequest,
     QuotaResponse,
     SignupRequest,
     SignupResponse,
     TokenResponse,
+    UpdateProfileRequest,
     UserMeResponse,
 )
 from app.services.rate_limit import check_login_rate_limit, get_daily_analysis_quota
+from app.services.storage import StorageClient, get_storage_client
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 REFRESH_COOKIE_NAME = "gem_refresh_token"
@@ -205,3 +214,193 @@ def get_me(current_user: User = Depends(get_current_user)) -> UserMeResponse:
         nickname=current_user.nickname,
         quota=quota,
     )
+
+
+@router.patch("/me", response_model=UserMeResponse)
+def update_profile(
+    payload: UpdateProfileRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserMeResponse:
+    user = db.scalar(
+        select(User)
+        .where(User.id == current_user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None:
+        raise AppException(status_code=404, code="USER_NOT_FOUND", message="사용자를 찾을 수 없습니다.")
+    user.nickname = payload.nickname
+    db.commit()
+    db.refresh(user)
+    quota_dict = get_daily_analysis_quota(user.id)
+    quota = QuotaResponse(**quota_dict) if quota_dict is not None else None
+    return UserMeResponse(
+        id=user.id,
+        username=user.username,
+        nickname=user.nickname,
+        quota=quota,
+    )
+
+
+@router.post("/change-password", response_model=TokenResponse)
+def change_password(
+    payload: ChangePasswordRequest,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TokenResponse:
+    user = db.scalar(
+        select(User)
+        .where(User.id == current_user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None or not verify_password(payload.current_password, user.password_hash):
+        raise AppException(
+            status_code=401,
+            code="INVALID_CREDENTIALS",
+            message="현재 비밀번호가 올바르지 않습니다.",
+        )
+    if payload.current_password == payload.new_password:
+        raise AppException(
+            status_code=400,
+            code="SAME_PASSWORD",
+            message="새 비밀번호는 현재 비밀번호와 다르게 설정해 주세요.",
+        )
+
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(payload.new_password)
+    # 보안: 기존 모든 기기의 Refresh Token을 폐기하고 현재 세션용 토큰만 새로 발급
+    db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
+
+    access_token, expires_in = create_access_token(user.id)
+    raw_refresh, refresh_hash = generate_refresh_token()
+    db.add(
+        RefreshToken(
+            user_id=user.id,
+            token_hash=refresh_hash,
+            expires_at=now + timedelta(days=settings.refresh_token_expire_days),
+        )
+    )
+    db.commit()
+
+    _set_refresh_cookie(response, raw_refresh)
+    return TokenResponse(access_token=access_token, expires_in=expires_in)
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+def delete_account(
+    payload: DeleteAccountRequest,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: StorageClient = Depends(get_storage_client),
+) -> Response:
+    user = db.scalar(
+        select(User)
+        .where(User.id == current_user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise AppException(
+            status_code=401,
+            code="INVALID_CREDENTIALS",
+            message="비밀번호가 올바르지 않습니다.",
+        )
+
+    # 1) DB에서 본인 소유 미정리 이미지들을 EXPIRING으로 선점·커밋 (Invariant 3 준수)
+    pending_rows = list(
+        db.execute(
+            select(AnalysisJob.id, AnalysisJob.image_key).where(
+                AnalysisJob.user_id == user.id,
+                AnalysisJob.status != AnalysisJobStatus.EXPIRED.value,
+            )
+        ).all()
+    )
+    claimed_job_ids = [row[0] for row in pending_rows]
+    image_keys = {row[1] for row in pending_rows}
+    if claimed_job_ids:
+        db.execute(
+            update(AnalysisJob)
+            .where(AnalysisJob.id.in_(claimed_job_ids))
+            .values(status=AnalysisJobStatus.EXPIRING.value, expires_at=None)
+        )
+        db.commit()
+
+    # 2) 커밋 완료 후 S3(또는 로컬 스토리지) 객체 삭제
+    deleted_keys: set[str] = set()
+    failed_keys: list[str] = []
+    for key in image_keys:
+        try:
+            storage.delete_object(key)
+            deleted_keys.add(key)
+        except Exception as exc:
+            logger.warning("Account deletion storage cleanup failed for key=%s: %s", key, exc)
+            failed_keys.append(key)
+
+    # 삭제 성공한 작업들은 EXPIRED로 마감
+    if deleted_keys:
+        db.execute(
+            update(AnalysisJob)
+            .where(
+                AnalysisJob.user_id == user.id,
+                AnalysisJob.status == AnalysisJobStatus.EXPIRING.value,
+                AnalysisJob.image_key.in_(deleted_keys),
+            )
+            .values(status=AnalysisJobStatus.EXPIRED.value)
+        )
+        db.commit()
+
+    if failed_keys:
+        # 일부 S3 삭제 실패 시 DB 행을 남겨 재시도/배치 정리가 가능하도록 보장
+        raise AppException(
+            status_code=503,
+            code="STORAGE_CLEANUP_FAILED",
+            message="이미지 정리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+        )
+
+    # 3) 최종 삭제 전 User 행 락을 재획득해 탈퇴 도중 끼어든 신규 업로드(미정리 S3 객체) 여부를 검증
+    locked_user = db.scalar(
+        select(User)
+        .where(User.id == current_user.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if locked_user is None:
+        _clear_refresh_cookie(response)
+        response.status_code = status.HTTP_204_NO_CONTENT
+        return response
+
+    remaining_uncleaned = db.scalar(
+        select(AnalysisJob.id)
+        .where(
+            AnalysisJob.user_id == locked_user.id,
+            AnalysisJob.status != AnalysisJobStatus.EXPIRED.value,
+        )
+        .limit(1)
+    )
+    if remaining_uncleaned is not None:
+        db.rollback()
+        raise AppException(
+            status_code=409,
+            code="ACCOUNT_DELETION_CONFLICT",
+            message="탈퇴 처리 중 새로운 업로드가 감지되었습니다. 잠시 후 다시 시도해 주세요.",
+        )
+
+    # 모든 스토리지 정리가 완료되고 신규 미정리 작업이 없을 때만 DB 레코드 일괄 삭제
+    db.execute(delete(GoodsItem).where(GoodsItem.user_id == locked_user.id))
+    db.execute(delete(Tag).where(Tag.user_id == locked_user.id))
+    db.execute(delete(AnalysisJob).where(AnalysisJob.user_id == locked_user.id))
+    db.execute(delete(RefreshToken).where(RefreshToken.user_id == locked_user.id))
+    db.execute(delete(User).where(User.id == locked_user.id))
+    db.commit()
+
+    _clear_refresh_cookie(response)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response

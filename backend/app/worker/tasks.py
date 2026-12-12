@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -6,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.logging_config import configure_logging, job_id_var
 from app.db.session import SessionLocal
 from app.models.analysis_job import AnalysisJob
 from app.models.enums import AnalysisJobStatus
@@ -13,6 +15,9 @@ from app.services.ai_analyzer import AIAnalyzer, AIAnalyzerError, get_ai_analyze
 from app.services.rate_limit import refund_daily_analysis_quota
 from app.services.storage import StorageClient, get_storage_client
 from app.worker.celery_app import celery_app
+
+configure_logging()
+logger = logging.getLogger("app.worker")
 
 MAX_AUTO_RETRIES = 2
 RETRY_BACKOFF_SECONDS = (5, 15)
@@ -34,6 +39,29 @@ def run_analysis_job(
     schedule_retry: Callable[[UUID, int], None] | None = None,
 ) -> str:
     """Celery 워커 실행 본문. 단위/통합 테스트에서 직접 호출 가능하도록 분리."""
+    token = job_id_var.set(str(job_id))
+    try:
+        outcome = _run_analysis_job_impl(
+            job_id,
+            session_factory=session_factory,
+            storage=storage,
+            analyzer=analyzer,
+            schedule_retry=schedule_retry,
+        )
+        logger.info("analysis_job_finished outcome=%s", outcome)
+        return outcome
+    finally:
+        job_id_var.reset(token)
+
+
+def _run_analysis_job_impl(
+    job_id: UUID,
+    *,
+    session_factory: sessionmaker[Session] = SessionLocal,
+    storage: StorageClient | None = None,
+    analyzer: AIAnalyzer | None = None,
+    schedule_retry: Callable[[UUID, int], None] | None = None,
+) -> str:
     storage_client = storage or get_storage_client()
     ai_analyzer = analyzer or get_ai_analyzer()
     now = datetime.now(timezone.utc)

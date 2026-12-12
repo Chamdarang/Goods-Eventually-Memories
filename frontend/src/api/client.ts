@@ -3,6 +3,7 @@ import type {
   AnalysisDetail,
   AnalysisPendingItem,
   AnalysisStats,
+  DuplicateCheckResponse,
   GoodsCategory,
   GoodsDetail,
   GoodsListResponse,
@@ -157,9 +158,40 @@ export const authApi = {
   me() {
     return apiFetch<UserMe>('/api/v1/auth/me')
   },
+  updateProfile(nickname: string | null) {
+    return apiFetch<UserMe>('/api/v1/auth/me', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname }),
+    })
+  },
+  async changePassword(currentPassword: string, newPassword: string) {
+    const data = await apiFetch<TokenResponse>('/api/v1/auth/change-password', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    })
+    setAccessToken(data.access_token)
+    return data
+  },
+  async deleteAccount(password: string) {
+    await apiFetch<void>('/api/v1/auth/me', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    })
+    setAccessToken(null)
+  },
 }
 
 export const analysesApi = {
+  checkDuplicate(sha256: string) {
+    return apiFetch<DuplicateCheckResponse>('/api/v1/analyses/check-duplicate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sha256 }),
+    })
+  },
   create(file: Blob, filename: string, idempotencyKey: string) {
     const form = new FormData()
     form.append('image', file, filename)

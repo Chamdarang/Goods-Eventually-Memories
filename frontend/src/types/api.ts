@@ -104,6 +104,15 @@ export interface AnalysisPendingItem {
   expires_at: string | null
 }
 
+export interface DuplicateCheckResponse {
+  exists: boolean
+  goods: {
+    id: string
+    name: string
+    image_url: string
+  } | null
+}
+
 export type GoodsSort = 'latest' | 'oldest' | 'name'
 
 export interface GoodsListItem {
