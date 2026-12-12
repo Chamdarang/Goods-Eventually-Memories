@@ -204,3 +204,17 @@
   - 인증은 `X-Internal-Api-Key`(미설정 시 `503` 비활성) + `X-External-User-Id` 헤더를 사용하며, GEM 내부에 로그인 불가 섀도우 계정(`yume:<id>`)으로 매핑해 기존 Rate Limit·멱등성·소유권·만료 배치를 그대로 재사용한다.
   - 조회 응답에 YUME `SpotPurchase` 호환 `yume_suggestion` (`kind`, `category`, `item_name`, `tags`, `needs_review`, `review_reason`)을 함께 반환한다.
 - **관련 문서**: [yume-integration.md](./yume-integration.md)
+
+---
+
+## DEC-016. 굿즈 추억 메타데이터(획득일·획득 장소·즐겨찾기)는 YUME `SpotPurchase`와 호환되도록 설계
+- **날짜**: 2026-12-12
+- **상태**: 확정
+- **결정 내용**:
+  - `goods_items`에 선택 메타데이터 컬럼 3종을 추가한다.
+    - `acquired_date` (`DATE`, nullable): YUME `SpotPurchase.acquiredDate` (`LocalDate`)와 타입·의미 1:1 호환
+    - `acquired_place` (`VARCHAR(200)`, nullable): YUME `SpotPurchase.receivedPlaceName` / `spotName`과 1:1 호환
+    - `is_favorite` (`BOOLEAN`, NOT NULL, default `false`): GEM 단독 컬렉션 즐겨찾기 필터링(`GET /api/v1/goods?favorite=true`)용 + 부분 인덱스(`WHERE is_favorite = true`)
+  - 컬렉션 검색(`q`)은 `name`, `memo`, `acquired_place`, `tags.name` 통합 검색을 지원하고, `sort=latest|oldest|name` 정렬을 제공한다.
+- **배경/이유**:
+  - GEM 단독 서비스의 "추억 기록" 사용성을 높이면서도, 추후 YUME 연동 시 별도 변환 손실 없이 날짜·장소 정보를 매핑할 수 있도록 필드 타입과 길이를 맞췄다.

@@ -198,6 +198,9 @@ export const goodsApi = {
     features: string[]
     tags: string[]
     memo: string | null
+    acquired_date?: string | null
+    acquired_place?: string | null
+    is_favorite?: boolean
   }) {
     return apiFetch<GoodsDetail>('/api/v1/goods', {
       method: 'POST',
@@ -205,11 +208,21 @@ export const goodsApi = {
       body: JSON.stringify(payload),
     })
   },
-  list(params: { category?: GoodsCategory | ''; tag?: string; q?: string; page?: number; size?: number }) {
+  list(params: {
+    category?: GoodsCategory | ''
+    tag?: string
+    q?: string
+    favorite?: boolean
+    sort?: 'latest' | 'oldest' | 'name'
+    page?: number
+    size?: number
+  }) {
     const qs = new URLSearchParams()
     if (params.category) qs.set('category', params.category)
     if (params.tag) qs.set('tag', params.tag)
     if (params.q?.trim()) qs.set('q', params.q.trim())
+    if (params.favorite) qs.set('favorite', 'true')
+    if (params.sort && params.sort !== 'latest') qs.set('sort', params.sort)
     qs.set('page', String(params.page ?? 1))
     qs.set('size', String(params.size ?? 20))
     return apiFetch<GoodsListResponse>(`/api/v1/goods?${qs.toString()}`)
@@ -225,6 +238,9 @@ export const goodsApi = {
       features?: string[]
       tags?: string[]
       memo?: string | null
+      acquired_date?: string | null
+      acquired_place?: string | null
+      is_favorite?: boolean
     },
   ) {
     return apiFetch<GoodsDetail>(`/api/v1/goods/${goodsId}`, {

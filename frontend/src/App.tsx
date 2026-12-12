@@ -1,18 +1,58 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { authApi, refreshAccessToken } from './api/client'
+import { analysesApi, authApi, refreshAccessToken } from './api/client'
 import AuthView from './components/AuthView'
 import CollectionView from './components/CollectionView'
 import StatsView from './components/StatsView'
 import UploadAnalyzeView from './components/UploadAnalyzeView'
 import type { UserMe } from './types/api'
 
+type AppTab = 'collection' | 'upload' | 'stats'
+
+function readTabFromUrl(): AppTab {
+  const param = new URLSearchParams(window.location.search).get('tab')
+  if (param === 'upload' || param === 'stats' || param === 'collection') {
+    return param
+  }
+  return 'collection'
+}
+
 export default function App() {
   const [user, setUser] = useState<UserMe | null>(null)
   const [initializing, setInitializing] = useState(true)
-  const [tab, setTab] = useState<'collection' | 'upload' | 'stats'>('collection')
+  const [tab, setTabState] = useState<AppTab>(() => readTabFromUrl())
   const [collectionRefreshSignal, setCollectionRefreshSignal] = useState(0)
+  const [pendingCount, setPendingCount] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimerRef = useRef<number | null>(null)
+
+  const setTab = useCallback((nextTab: AppTab) => {
+    setTabState(nextTab)
+    const params = new URLSearchParams(window.location.search)
+    if (nextTab === 'collection') {
+      params.delete('tab')
+    } else {
+      params.set('tab', nextTab)
+      params.delete('category')
+      params.delete('tag')
+      params.delete('q')
+      params.delete('favorite')
+      params.delete('sort')
+      params.delete('page')
+    }
+    const qs = params.toString()
+    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`
+    if (nextUrl !== `${window.location.pathname}${window.location.search}`) {
+      window.history.pushState(null, '', nextUrl)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onPopState = () => {
+      setTabState(readTabFromUrl())
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   const showToast = useCallback((message: string) => {
     setToast(message)
@@ -26,6 +66,10 @@ export default function App() {
   const loadMe = useCallback(async () => {
     const me = await authApi.me()
     setUser(me)
+    analysesApi
+      .pending()
+      .then((res) => setPendingCount(res.items.length))
+      .catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -35,7 +79,15 @@ export default function App() {
         const refreshed = await refreshAccessToken()
         if (refreshed && active) {
           const me = await authApi.me()
-          if (active) setUser(me)
+          if (active) {
+            setUser(me)
+            analysesApi
+              .pending()
+              .then((res) => {
+                if (active) setPendingCount(res.items.length)
+              })
+              .catch(() => {})
+          }
         }
       } catch {
         if (active) setUser(null)
@@ -51,6 +103,7 @@ export default function App() {
   async function handleLogout() {
     await authApi.logout()
     sessionStorage.removeItem('gem_active_analysis_job_id')
+    setPendingCount(0)
     setUser(null)
   }
 
@@ -91,6 +144,7 @@ export default function App() {
               onClick={() => setTab('upload')}
             >
               + 굿즈 등록
+              {pendingCount > 0 && <span className="nav-badge">{pendingCount}</span>}
             </button>
             <button
               type="button"
@@ -119,10 +173,11 @@ export default function App() {
           <UploadAnalyzeView
             quota={user.quota}
             onRefreshMe={loadMe}
+            onPendingCountChange={setPendingCount}
             onToast={showToast}
-            onSavedToCollection={() => {
+            onSavedToCollection={(goToCollection) => {
               setCollectionRefreshSignal((n) => n + 1)
-              setTab('collection')
+              if (goToCollection) setTab('collection')
             }}
           />
         )}

@@ -93,12 +93,16 @@ erDiagram
 | `image_key` | `VARCHAR(255)` | NOT NULL | S3 객체 키 (분석 작업 경로 그대로 참조) |
 | `features` | `JSONB` | NOT NULL, DEFAULT `'[]'` | 확정된 외형 특징 목록 (`list[str]`) |
 | `memo` | `TEXT` | NULL | 간단한 메모 (선택) |
+| `acquired_date` | `DATE` | NULL | 획득/구매일 (선택, YUME `SpotPurchase.acquiredDate` 호환) |
+| `acquired_place` | `VARCHAR(200)` | NULL | 획득 장소 (선택, YUME `SpotPurchase.receivedPlaceName` 호환) |
+| `is_favorite` | `BOOLEAN` | NOT NULL, DEFAULT `false` | 즐겨찾기 여부 |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL | 저장 시각 |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL | 수정 시각 |
 
 **인덱스**:
 - `INDEX (user_id, created_at DESC)`: 내 컬렉션 최신순 페이징 조회 (정렬 비용 제거)
 - `INDEX (user_id, category, created_at DESC)`: 종류 필터 + 최신순 페이징 조회
+- `INDEX (user_id, created_at DESC) WHERE is_favorite = true`: 즐겨찾기 필터 고속 조회 (Partial Index)
 
 ### ④ `tags` (사용자별 태그 사전)
 | 컬럼 | 타입 | 제약 | 설명 |

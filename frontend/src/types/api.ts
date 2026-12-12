@@ -104,12 +104,17 @@ export interface AnalysisPendingItem {
   expires_at: string | null
 }
 
+export type GoodsSort = 'latest' | 'oldest' | 'name'
+
 export interface GoodsListItem {
   id: string
   name: string
   category: GoodsCategory
   image_url: string
   tags: string[]
+  acquired_date: string | null
+  acquired_place: string | null
+  is_favorite: boolean
   created_at: string
 }
 
@@ -132,6 +137,9 @@ export interface GoodsDetail {
   features: string[]
   tags: string[]
   memo: string | null
+  acquired_date: string | null
+  acquired_place: string | null
+  is_favorite: boolean
   created_at: string
   updated_at: string
 }

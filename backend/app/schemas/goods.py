@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -15,6 +15,17 @@ class GoodsCreateRequest(BaseModel):
     features: list[str] = Field(default_factory=list, max_length=20)
     tags: list[str] = Field(default_factory=list)
     memo: str | None = Field(default=None, max_length=2000)
+    acquired_date: date | None = None
+    acquired_place: str | None = Field(default=None, max_length=200)
+    is_favorite: bool = False
+
+    @field_validator("acquired_place")
+    @classmethod
+    def clean_acquired_place(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        return trimmed or None
 
     @field_validator("name")
     @classmethod
@@ -36,6 +47,17 @@ class GoodsUpdateRequest(BaseModel):
     features: list[str] | None = Field(default=None, max_length=20)
     tags: list[str] | None = None
     memo: str | None = Field(default=None, max_length=2000)
+    acquired_date: date | None = None
+    acquired_place: str | None = Field(default=None, max_length=200)
+    is_favorite: bool | None = None
+
+    @field_validator("acquired_place")
+    @classmethod
+    def clean_update_acquired_place(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        trimmed = v.strip()
+        return trimmed or None
 
     @field_validator("name")
     @classmethod
@@ -65,6 +87,9 @@ class GoodsListItem(BaseModel):
     category: GoodsCategory
     image_url: str
     tags: list[str]
+    acquired_date: date | None = None
+    acquired_place: str | None = None
+    is_favorite: bool = False
     created_at: datetime
 
 
@@ -89,6 +114,9 @@ class GoodsDetailResponse(BaseModel):
     features: list[str]
     tags: list[str]
     memo: str | None
+    acquired_date: date | None = None
+    acquired_place: str | None = None
+    is_favorite: bool = False
     created_at: datetime
     updated_at: datetime
 

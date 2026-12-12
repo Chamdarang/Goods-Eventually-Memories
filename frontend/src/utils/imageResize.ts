@@ -11,9 +11,9 @@ export interface ResizedImageResult {
 const MAX_EDGE = 1024
 const QUALITY = 0.85
 
-function loadImageElement(file: File): Promise<HTMLImageElement> {
+function loadImageElement(source: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file)
+    const url = URL.createObjectURL(source)
     const img = new Image()
     img.onload = () => {
       URL.revokeObjectURL(url)
@@ -85,6 +85,82 @@ export async function resizeImageTo1024(file: File): Promise<ResizedImageResult>
     width: targetW,
     height: targetH,
     originalSizeBytes: file.size,
+    resizedSizeBytes: blob.size,
+  }
+}
+
+/**
+ * 이미 최적화된 이미지 Blob에 대해 90도 회전 또는 중앙 1:1 정사각형 크롭을 적용해 재인코딩한다.
+ */
+export async function transformImageBlob(
+  sourceBlob: Blob,
+  filename: string,
+  originalSizeBytes: number,
+  options: { rotateDeg?: 90 | -90; squareCrop?: boolean },
+): Promise<ResizedImageResult> {
+  const img = await loadImageElement(sourceBlob)
+  const srcW = img.naturalWidth
+  const srcH = img.naturalHeight
+  if (!srcW || !srcH) {
+    throw new Error('이미지 크기를 확인할 수 없습니다.')
+  }
+
+  let sx = 0
+  let sy = 0
+  let sw = srcW
+  let sh = srcH
+
+  if (options.squareCrop) {
+    const side = Math.min(srcW, srcH)
+    sx = Math.floor((srcW - side) / 2)
+    sy = Math.floor((srcH - side) / 2)
+    sw = side
+    sh = side
+  }
+
+  const rotated = options.rotateDeg === 90 || options.rotateDeg === -90
+  const outW = rotated ? sh : sw
+  const outH = rotated ? sw : sh
+  const scale = Math.min(1, MAX_EDGE / Math.max(outW, outH))
+  const targetW = Math.max(1, Math.round(outW * scale))
+  const targetH = Math.max(1, Math.round(outH * scale))
+
+  const canvas = document.createElement('canvas')
+  canvas.width = targetW
+  canvas.height = targetH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('브라우저 캔버스 초기화에 실패했습니다.')
+  }
+
+  if (rotated && options.rotateDeg) {
+    ctx.translate(targetW / 2, targetH / 2)
+    ctx.rotate((options.rotateDeg * Math.PI) / 180)
+    const drawW = Math.round(sw * scale)
+    const drawH = Math.round(sh * scale)
+    ctx.drawImage(img, sx, sy, sw, sh, -drawW / 2, -drawH / 2, drawW, drawH)
+  } else {
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH)
+  }
+
+  let blob = await canvasToBlob(canvas, 'image/webp', QUALITY)
+  let ext = 'webp'
+  if (!blob || blob.type !== 'image/webp') {
+    blob = await canvasToBlob(canvas, 'image/jpeg', QUALITY)
+    ext = 'jpg'
+  }
+  if (!blob) {
+    throw new Error('이미지 변환에 실패했습니다.')
+  }
+
+  const baseName = filename.replace(/\.[^.]+$/, '') || 'goods'
+  return {
+    blob,
+    filename: `${baseName}.${ext}`,
+    previewUrl: URL.createObjectURL(blob),
+    width: targetW,
+    height: targetH,
+    originalSizeBytes,
     resizedSizeBytes: blob.size,
   }
 }

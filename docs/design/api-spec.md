@@ -145,9 +145,12 @@ Base Path: `/api/v1`
   "analysis_job_id": "a1b2c3d4-...",
   "name": "오사카 고양이 아크릴 키링",
   "category": "KEYRING",
-  "features": ["파란색·흰색", "아크릴", "모자를 쓴 고양이", "문구: OSAKA"],
+  "features": [],
   "tags": ["고양이", "아크릴", "오사카"],
-  "memo": "도톤보리 기념품 가게에서 구매"
+  "memo": "도톤보리 기념품 가게에서 구매",
+  "acquired_date": "2026-10-15",
+  "acquired_place": "오사카 도톤보리",
+  "is_favorite": true
 }
 ```
 - **검증**: `analysis_job_id`가 본인 소유이며 `status IN ('SUCCEEDED', 'FAILED')`이고 만료 전(`expires_at IS NULL OR expires_at > NOW()`)이어야 함 (분석 실패 시에도 만료 전이면 업로드된 사진으로 사용자가 직접 입력해 저장 허용. 이미 `SAVED`면 `409 Conflict`, `EXPIRING`/`EXPIRED` 또는 `expires_at <= NOW()`면 `410 Gone`). `category`는 확정 8종(`KEYRING`~`OTHER`) 중 하나여야 하며 `NEEDS_REVIEW`는 저장 불가(`400 Bad Request`).
@@ -156,10 +159,12 @@ Base Path: `/api/v1`
 #### `GET /goods` 쿼리 파라미터
 - `category`: 종류 필터 (예: `KEYRING`, `MAGNET`, `PAPER_GOODS` 등)
 - `tag`: 태그명 필터 (예: `고양이`)
-- `q`: 이름 간단 키워드 검색 (선택)
+- `favorite`: 즐겨찾기 필터 (`true` / `false`, 선택)
+- `q`: 이름·메모·획득 장소·태그 통합 키워드 검색 (선택, `ILIKE` 와일드카드 이스케이프 적용)
+- `sort`: 정렬 기준 (`latest` 기본, `oldest`, `name`)
 - `page`: 페이지 번호 (기본 `1`)
 - `size`: 페이지당 개수 (기본 `20`, 최대 `50`)
-- **정렬 기준**: `created_at DESC, id DESC` (동일 시각 동률 방지)
+- **정렬 기준**: `latest`=`created_at DESC, id DESC` / `oldest`=`created_at ASC, id ASC` / `name`=`name ASC, id ASC`
 
 #### `GET /goods` 응답 예시
 ```json
@@ -171,6 +176,9 @@ Base Path: `/api/v1`
       "category": "KEYRING",
       "image_url": "https://s3.../images/...",
       "tags": ["고양이", "아크릴", "오사카"],
+      "acquired_date": "2026-10-15",
+      "acquired_place": "오사카 도톤보리",
+      "is_favorite": true,
       "created_at": "2026-12-09T02:21:00Z"
     }
   ],

@@ -277,3 +277,135 @@ def test_delete_goods_transitions_expiring_to_expired_and_survives_s3_error(
     with TestingSessionLocal() as db:
         job2_status = db.scalar(select(AnalysisJob.status).where(AnalysisJob.id == j2))
         assert job2_status == AnalysisJobStatus.EXPIRING.value
+
+
+def test_list_goods_search_matches_name_memo_and_tags(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    headers = _auth_header(client, "g_search")
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "search-1")
+    g1 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={
+            "analysis_job_id": str(j1),
+            "name": "후시미 이나리 여우 키링",
+            "category": "KEYRING",
+            "tags": ["교토여행", "여우"],
+            "memo": "새벽 참배 기념품 가게에서 구매",
+        },
+    ).json()
+
+    # 이름 매칭
+    by_name = client.get("/api/v1/goods?q=이나리", headers=headers).json()
+    assert [it["id"] for it in by_name["items"]] == [g1["id"]]
+
+    # 메모 매칭
+    by_memo = client.get("/api/v1/goods?q=참배", headers=headers).json()
+    assert [it["id"] for it in by_memo["items"]] == [g1["id"]]
+
+    # 태그 매칭
+    by_tag = client.get("/api/v1/goods?q=교토여행", headers=headers).json()
+    assert [it["id"] for it in by_tag["items"]] == [g1["id"]]
+
+    # 미일치
+    by_miss = client.get("/api/v1/goods?q=도쿄타워", headers=headers).json()
+    assert by_miss["items"] == []
+
+    # ILIKE 와일드카드 문자(%, _) 이스케이프 검증
+    by_wildcard = client.get("/api/v1/goods?q=%25", headers=headers).json()
+    assert by_wildcard["items"] == []
+
+
+def test_list_goods_sort_options(client: TestClient, monkeypatch: MonkeyPatch) -> None:
+    headers = _auth_header(client, "g_sort")
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "sort-1")
+    j2 = _create_succeeded_job(client, headers, monkeypatch, "sort-2")
+    j3 = _create_succeeded_job(client, headers, monkeypatch, "sort-3")
+
+    g1 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={"analysis_job_id": str(j1), "name": "다람쥐 키링", "category": "KEYRING", "tags": []},
+    ).json()
+    g2 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={"analysis_job_id": str(j2), "name": "가을 마그넷", "category": "MAGNET", "tags": []},
+    ).json()
+    g3 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={"analysis_job_id": str(j3), "name": "나비 배지", "category": "BADGE", "tags": []},
+    ).json()
+
+    latest = client.get("/api/v1/goods?sort=latest", headers=headers).json()["items"]
+    assert [it["id"] for it in latest] == [g3["id"], g2["id"], g1["id"]]
+
+    oldest = client.get("/api/v1/goods?sort=oldest", headers=headers).json()["items"]
+    assert [it["id"] for it in oldest] == [g1["id"], g2["id"], g3["id"]]
+
+    by_name = client.get("/api/v1/goods?sort=name", headers=headers).json()["items"]
+    assert [it["name"] for it in by_name] == ["가을 마그넷", "나비 배지", "다람쥐 키링"]
+
+
+def test_goods_memory_fields_and_favorite_filter(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    headers = _auth_header(client, "g_mem")
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "mem-1")
+    j2 = _create_succeeded_job(client, headers, monkeypatch, "mem-2")
+
+    g1 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={
+            "analysis_job_id": str(j1),
+            "name": "기요미즈데라 오마모리",
+            "category": "OMAMORI",
+            "tags": ["교토"],
+            "acquired_date": "2026-10-15",
+            "acquired_place": "  교토 기요미즈데라  ",
+            "is_favorite": True,
+        },
+    )
+    assert g1.status_code == 201
+    g1_body = g1.json()
+    assert g1_body["acquired_date"] == "2026-10-15"
+    assert g1_body["acquired_place"] == "교토 기요미즈데라"
+    assert g1_body["is_favorite"] is True
+
+    g2 = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={
+            "analysis_job_id": str(j2),
+            "name": "도쿄타워 마그넷",
+            "category": "MAGNET",
+            "tags": [],
+        },
+    ).json()
+    assert g2["is_favorite"] is False
+
+    # 즐겨찾기 필터
+    favs = client.get("/api/v1/goods?favorite=true", headers=headers).json()["items"]
+    assert [it["id"] for it in favs] == [g1_body["id"]]
+
+    # 획득 장소 통합 검색
+    by_place = client.get("/api/v1/goods?q=기요미즈데라", headers=headers).json()["items"]
+    assert [it["id"] for it in by_place] == [g1_body["id"]]
+
+    # PATCH로 즐겨찾기 토글 + 날짜/장소 초기화
+    patched = client.patch(
+        f"/api/v1/goods/{g1_body['id']}",
+        headers=headers,
+        json={"is_favorite": False, "acquired_date": None, "acquired_place": ""},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["is_favorite"] is False
+    assert patched.json()["acquired_date"] is None
+    assert patched.json()["acquired_place"] is None
+
+    favs_after = client.get("/api/v1/goods?favorite=true", headers=headers).json()["items"]
+    assert favs_after == []
+

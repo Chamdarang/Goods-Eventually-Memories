@@ -1,9 +1,10 @@
 from collections import defaultdict
 from datetime import datetime, timezone
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, select, update
+from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -112,6 +113,9 @@ def create_goods(
         image_key=job.image_key,
         features=payload.features,
         memo=payload.memo,
+        acquired_date=payload.acquired_date,
+        acquired_place=payload.acquired_place,
+        is_favorite=payload.is_favorite,
     )
     db.add(item)
     try:
@@ -140,6 +144,9 @@ def create_goods(
         features=item.features,
         tags=normalized_tags,
         memo=item.memo,
+        acquired_date=item.acquired_date,
+        acquired_place=item.acquired_place,
+        is_favorite=item.is_favorite,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
@@ -150,6 +157,8 @@ def list_goods(
     category: GoodsCategory | None = Query(default=None),
     tag: str | None = Query(default=None),
     q: str | None = Query(default=None),
+    favorite: bool | None = Query(default=None),
+    sort: Literal["latest", "oldest", "name"] = Query(default="latest"),
     page: int = Query(default=1, ge=1),
     size: int = Query(default=20, ge=1, le=50),
     current_user: User = Depends(get_current_user),
@@ -161,6 +170,9 @@ def list_goods(
     if category is not None:
         base_stmt = base_stmt.where(GoodsItem.category == category.value)
 
+    if favorite is not None:
+        base_stmt = base_stmt.where(GoodsItem.is_favorite.is_(favorite))
+
     if tag is not None and tag.strip():
         normalized_tag = normalize_single_tag(tag)
         base_stmt = (
@@ -170,12 +182,43 @@ def list_goods(
         )
 
     if q is not None and q.strip():
-        base_stmt = base_stmt.where(GoodsItem.name.ilike(f"%{q.strip()}%"))
+        escaped = (
+            q.strip()
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        keyword = f"%{escaped}%"
+        tag_match_exists = exists(
+            select(1)
+            .select_from(GoodsItemTag)
+            .join(Tag, Tag.id == GoodsItemTag.tag_id)
+            .where(
+                GoodsItemTag.goods_item_id == GoodsItem.id,
+                Tag.user_id == current_user.id,
+                Tag.name.ilike(keyword, escape="\\"),
+            )
+        )
+        base_stmt = base_stmt.where(
+            or_(
+                GoodsItem.name.ilike(keyword, escape="\\"),
+                GoodsItem.memo.ilike(keyword, escape="\\"),
+                GoodsItem.acquired_place.ilike(keyword, escape="\\"),
+                tag_match_exists,
+            )
+        )
 
     total = db.scalar(select(func.count()).select_from(base_stmt.subquery())) or 0
 
+    if sort == "oldest":
+        order_clauses = (GoodsItem.created_at.asc(), GoodsItem.id.asc())
+    elif sort == "name":
+        order_clauses = (GoodsItem.name.asc(), GoodsItem.id.asc())
+    else:
+        order_clauses = (GoodsItem.created_at.desc(), GoodsItem.id.desc())
+
     items = db.scalars(
-        base_stmt.order_by(GoodsItem.created_at.desc(), GoodsItem.id.desc())
+        base_stmt.order_by(*order_clauses)
         .offset((page - 1) * size)
         .limit(size)
     ).all()
@@ -190,6 +233,9 @@ def list_goods(
                 category=GoodsCategory(item.category),
                 image_url=storage.generate_presigned_get_url(item.image_key),
                 tags=tags_map.get(item.id, []),
+                acquired_date=item.acquired_date,
+                acquired_place=item.acquired_place,
+                is_favorite=item.is_favorite,
                 created_at=item.created_at,
             )
             for item in items
@@ -233,6 +279,9 @@ def get_goods_detail(
         features=item.features,
         tags=tags,
         memo=item.memo,
+        acquired_date=item.acquired_date,
+        acquired_place=item.acquired_place,
+        is_favorite=item.is_favorite,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )
@@ -270,6 +319,12 @@ def update_goods(
         item.features = payload.features
     if "memo" in fields_set:
         item.memo = payload.memo
+    if "acquired_date" in fields_set:
+        item.acquired_date = payload.acquired_date
+    if "acquired_place" in fields_set:
+        item.acquired_place = payload.acquired_place
+    if "is_favorite" in fields_set and payload.is_favorite is not None:
+        item.is_favorite = payload.is_favorite
 
     if "tags" in fields_set and payload.tags is not None:
         normalized = normalize_tags(payload.tags)
@@ -288,6 +343,9 @@ def update_goods(
         features=item.features,
         tags=tags,
         memo=item.memo,
+        acquired_date=item.acquired_date,
+        acquired_place=item.acquired_place,
+        is_favorite=item.is_favorite,
         created_at=item.created_at,
         updated_at=item.updated_at,
     )

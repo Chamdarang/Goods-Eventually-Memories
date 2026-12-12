@@ -1,7 +1,20 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String, Text, UniqueConstraint, func, text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,6 +35,12 @@ class GoodsItem(Base):
             "category",
             text("created_at DESC"),
         ),
+        Index(
+            "ix_goods_items_user_id_favorite_created_at_desc",
+            "user_id",
+            text("created_at DESC"),
+            postgresql_where=text("is_favorite = true"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -38,6 +57,11 @@ class GoodsItem(Base):
         JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb")
     )
     memo: Mapped[str | None] = mapped_column(Text, nullable=True)
+    acquired_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    acquired_place: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    is_favorite: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -9,15 +9,22 @@ import {
   type QuotaInfo,
   type TagItem,
 } from '../types/api'
-import { resizeImageTo1024, type ResizedImageResult } from '../utils/imageResize'
+import { resizeImageTo1024, transformImageBlob, type ResizedImageResult } from '../utils/imageResize'
 import CameraModal from './CameraModal'
 
 const ACTIVE_JOB_STORAGE_KEY = 'gem_active_analysis_job_id'
+const MAX_BATCH_FILES = 5
+
+interface QueuedImage extends ResizedImageResult {
+  id: string
+  idempotencyKey: string
+}
 
 interface UploadAnalyzeViewProps {
   quota: QuotaInfo | null
   onRefreshMe: () => Promise<void>
-  onSavedToCollection: () => void
+  onPendingCountChange: (count: number) => void
+  onSavedToCollection: (goToCollection: boolean) => void
   onToast: (message: string) => void
 }
 
@@ -28,17 +35,22 @@ function formatKb(bytes: number): string {
 export default function UploadAnalyzeView({
   quota,
   onRefreshMe,
+  onPendingCountChange,
   onSavedToCollection,
   onToast,
 }: UploadAnalyzeViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const [resized, setResized] = useState<ResizedImageResult | null>(null)
+  const [resizedQueue, setResizedQueue] = useState<QueuedImage[]>([])
+  const resizedQueueRef = useRef<QueuedImage[]>([])
+  const inFlightResizeCountRef = useRef(0)
   const [resizing, setResizing] = useState(false)
+  const [transforming, setTransforming] = useState(false)
+  const transformingRef = useRef(false)
   const [dragging, setDragging] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => crypto.randomUUID())
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null)
 
   const [pendingItems, setPendingItems] = useState<AnalysisPendingItem[]>([])
   const [existingTags, setExistingTags] = useState<TagItem[]>([])
@@ -56,6 +68,9 @@ export default function UploadAnalyzeView({
   const [tags, setTags] = useState<string[]>([])
   const [tagInput, setTagInput] = useState('')
   const [memo, setMemo] = useState('')
+  const [acquiredDate, setAcquiredDate] = useState('')
+  const [acquiredPlace, setAcquiredPlace] = useState('')
+  const [isFavorite, setIsFavorite] = useState(false)
   const [saving, setSaving] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const formPopulatedForJob = useRef<string | null>(null)
@@ -70,14 +85,16 @@ export default function UploadAnalyzeView({
   }, [])
 
   // 미저장 분석 작업 목록 로드 (재접속·타 기기 복구용)
-  async function loadPending() {
+  const loadPending = useCallback(async (): Promise<AnalysisPendingItem[]> => {
     try {
       const res = await analysesApi.pending()
       setPendingItems(res.items)
+      onPendingCountChange(res.items.length)
+      return res.items
     } catch {
-      // ignore
+      return []
     }
-  }
+  }, [onPendingCountChange])
 
   useEffect(() => {
     void loadPending()
@@ -124,6 +141,9 @@ export default function UploadAnalyzeView({
           )
           setTags(res.suggestion.tags)
           setMemo('')
+          setAcquiredDate('')
+          setAcquiredPlace('')
+          setIsFavorite(false)
           setManualMode(false)
           void loadPending()
         } else if (res.status === 'QUEUED' || res.status === 'PROCESSING') {
@@ -155,34 +175,130 @@ export default function UploadAnalyzeView({
   }, [activeJobId, pollNonce])
 
   useEffect(() => {
-    return () => {
-      if (resized?.previewUrl) URL.revokeObjectURL(resized.previewUrl)
-    }
-  }, [resized])
+    resizedQueueRef.current = resizedQueue
+  }, [resizedQueue])
 
-  const processSelectedFile = useCallback(async (file: File) => {
-    const seq = ++resizeSeqRef.current
-    setError(null)
-    setResizing(true)
-    try {
-      const next = await resizeImageTo1024(file)
-      // 언마운트되었거나 더 최신 파일 선택이 진행 중이면 생성된 Object URL 즉시 해제
-      if (!mountedRef.current || seq !== resizeSeqRef.current) {
-        URL.revokeObjectURL(next.previewUrl)
-        return
-      }
-      setResized(next)
-      setIdempotencyKey(crypto.randomUUID())
-    } catch (err) {
-      if (mountedRef.current && seq === resizeSeqRef.current) {
-        setError(err instanceof Error ? err.message : '이미지 처리에 실패했습니다.')
-      }
-    } finally {
-      if (mountedRef.current && seq === resizeSeqRef.current) {
-        setResizing(false)
+  useEffect(() => {
+    return () => {
+      for (const item of resizedQueueRef.current) {
+        URL.revokeObjectURL(item.previewUrl)
       }
     }
   }, [])
+
+  const processSelectedFiles = useCallback(
+    async (files: File[]) => {
+      if (files.length === 0) return
+      const currentCount = resizedQueueRef.current.length + inFlightResizeCountRef.current
+      const available = MAX_BATCH_FILES - currentCount
+      if (available <= 0) {
+        onToast(`한 번에 최대 ${MAX_BATCH_FILES}장까지 대기열에 올릴 수 있습니다.`)
+        return
+      }
+      const targets = files.slice(0, available)
+      if (files.length > available) {
+        onToast(`분당 제한에 맞춰 최대 ${MAX_BATCH_FILES}장까지만 선택되었습니다.`)
+      }
+
+      // 동시 드롭/붙여넣기 시 최대 5장 상한을 넘지 않도록 슬롯을 동기적으로 예약
+      inFlightResizeCountRef.current += targets.length
+      const seq = ++resizeSeqRef.current
+      setError(null)
+      setResizing(true)
+      const added: QueuedImage[] = []
+      try {
+        for (const file of targets) {
+          const next = await resizeImageTo1024(file)
+          if (!mountedRef.current) {
+            URL.revokeObjectURL(next.previewUrl)
+            for (const a of added) URL.revokeObjectURL(a.previewUrl)
+            return
+          }
+          added.push({
+            ...next,
+            id: crypto.randomUUID(),
+            idempotencyKey: crypto.randomUUID(),
+          })
+        }
+        setResizedQueue((prev) => {
+          const room = Math.max(0, MAX_BATCH_FILES - prev.length)
+          const accepted = added.slice(0, room)
+          for (const dropped of added.slice(room)) {
+            URL.revokeObjectURL(dropped.previewUrl)
+          }
+          return [...prev, ...accepted]
+        })
+      } catch (err) {
+        for (const a of added) URL.revokeObjectURL(a.previewUrl)
+        if (mountedRef.current && seq === resizeSeqRef.current) {
+          setError(err instanceof Error ? err.message : '이미지 처리에 실패했습니다.')
+        }
+      } finally {
+        inFlightResizeCountRef.current = Math.max(0, inFlightResizeCountRef.current - targets.length)
+        if (mountedRef.current && inFlightResizeCountRef.current === 0) {
+          setResizing(false)
+        }
+      }
+    },
+    [onToast],
+  )
+
+  function removeQueuedImage(id: string) {
+    setResizedQueue((prev) => {
+      const target = prev.find((item) => item.id === id)
+      if (target) URL.revokeObjectURL(target.previewUrl)
+      return prev.filter((item) => item.id !== id)
+    })
+  }
+
+  function clearQueuedImages() {
+    setResizedQueue((prev) => {
+      for (const item of prev) URL.revokeObjectURL(item.previewUrl)
+      return []
+    })
+  }
+
+  async function handleTransformQueuedImage(
+    id: string,
+    options: { rotateDeg?: 90 | -90; squareCrop?: boolean },
+  ) {
+    if (transformingRef.current || uploading) return
+    const target = resizedQueueRef.current.find((item) => item.id === id)
+    if (!target) return
+    transformingRef.current = true
+    setTransforming(true)
+    setError(null)
+    try {
+      const updated = await transformImageBlob(
+        target.blob,
+        target.filename,
+        target.originalSizeBytes,
+        options,
+      )
+      if (!mountedRef.current) {
+        URL.revokeObjectURL(updated.previewUrl)
+        return
+      }
+      setResizedQueue((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item
+          URL.revokeObjectURL(item.previewUrl)
+          return {
+            ...updated,
+            id: item.id,
+            idempotencyKey: crypto.randomUUID(),
+          }
+        }),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '이미지 편집에 실패했습니다.')
+    } finally {
+      transformingRef.current = false
+      if (mountedRef.current) {
+        setTransforming(false)
+      }
+    }
+  }
 
   // 클립보드 붙여넣기(Ctrl+V) 업로드 지원
   useEffect(() => {
@@ -190,61 +306,99 @@ export default function UploadAnalyzeView({
     function handlePaste(e: ClipboardEvent) {
       const items = e.clipboardData?.items
       if (!items) return
+      const pastedFiles: File[] = []
       for (const item of items) {
         if (item.type.startsWith('image/')) {
           const file = item.getAsFile()
-          if (file) {
-            e.preventDefault()
-            void processSelectedFile(file)
-            onToast('클립보드 이미지를 불러왔습니다.')
-            break
-          }
+          if (file) pastedFiles.push(file)
         }
+      }
+      if (pastedFiles.length > 0) {
+        e.preventDefault()
+        void processSelectedFiles(pastedFiles)
+        onToast('클립보드 이미지를 불러왔습니다.')
       }
     }
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
-  }, [activeJobId, processSelectedFile, onToast])
+  }, [activeJobId, processSelectedFiles, onToast])
 
   function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (!file) return
-    void processSelectedFile(file)
+    if (files.length === 0) return
+    void processSelectedFiles(files)
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
     e.preventDefault()
     setDragging(false)
-    const file = e.dataTransfer.files?.[0]
-    if (file) {
-      void processSelectedFile(file)
+    const files = Array.from(e.dataTransfer.files ?? []).filter((f) => f.type.startsWith('image/'))
+    if (files.length > 0) {
+      void processSelectedFiles(files)
     }
   }
 
   async function handleRequestAnalysis() {
-    if (!resized) return
+    if (resizedQueue.length === 0 || transformingRef.current || resizing) return
     setError(null)
     setUploading(true)
+    const snapshot = [...resizedQueue]
+    setUploadProgress({ done: 0, total: snapshot.length })
+
+    let firstCreatedJobId: string | null = null
+    const succeededIds = new Set<string>()
+    let failedMessage: string | null = null
+
     try {
-      const created = await analysesApi.create(resized.blob, resized.filename, idempotencyKey)
-      formPopulatedForJob.current = null
-      setManualMode(false)
-      setActiveJobId(created.job_id)
-      setResized(null)
-      await Promise.all([onRefreshMe(), loadPending()])
-    } catch (err) {
-      if (err instanceof ApiRequestError) {
-        if (err.status === 429 && err.retryAfterSeconds) {
-          setError(`${err.message} (${err.retryAfterSeconds}초 후 재시도)`)
-        } else {
-          setError(err.message)
+      for (let i = 0; i < snapshot.length; i++) {
+        const item = snapshot[i]
+        try {
+          const created = await analysesApi.create(item.blob, item.filename, item.idempotencyKey)
+          succeededIds.add(item.id)
+          if (!firstCreatedJobId) firstCreatedJobId = created.job_id
+          setUploadProgress({ done: i + 1, total: snapshot.length })
+        } catch (err) {
+          if (err instanceof ApiRequestError) {
+            if (err.status === 429 && err.retryAfterSeconds) {
+              failedMessage = `${err.message} (${err.retryAfterSeconds}초 후 재시도)`
+            } else {
+              failedMessage = err.message
+            }
+          } else {
+            failedMessage = '분석 요청에 실패했습니다.'
+          }
+          break
         }
-      } else {
-        setError('분석 요청에 실패했습니다.')
+      }
+
+      if (succeededIds.size > 0) {
+        setResizedQueue((prev) => {
+          for (const item of prev) {
+            if (succeededIds.has(item.id)) URL.revokeObjectURL(item.previewUrl)
+          }
+          return prev.filter((item) => !succeededIds.has(item.id))
+        })
+        await Promise.all([onRefreshMe().catch(() => {}), loadPending()])
+      }
+
+      if (failedMessage) {
+        setError(
+          succeededIds.size > 0
+            ? `${succeededIds.size}장은 요청되었으나, 나머지 요청 중 오류가 발생했습니다: ${failedMessage}`
+            : failedMessage,
+        )
+      } else if (firstCreatedJobId) {
+        formPopulatedForJob.current = null
+        setManualMode(false)
+        setActiveJobId(firstCreatedJobId)
+        if (succeededIds.size > 1) {
+          onToast(`${succeededIds.size}장의 AI 분석을 시작했습니다. 완료된 순서대로 저장할 수 있어요.`)
+        }
       }
     } finally {
       setUploading(false)
+      setUploadProgress(null)
     }
   }
 
@@ -274,9 +428,12 @@ export default function UploadAnalyzeView({
     setTagInput('')
   }
 
-  async function handleSaveGoods(e: FormEvent) {
-    e.preventDefault()
+  async function saveGoods(stayInUpload: boolean) {
     if (!detail) return
+    if (!name.trim()) {
+      setError('굿즈 이름을 입력해 주세요.')
+      return
+    }
     if (!category) {
       setError('저장하기 전에 굿즈 종류를 선택해 주세요.')
       return
@@ -291,18 +448,39 @@ export default function UploadAnalyzeView({
         features: [],
         tags,
         memo: memo.trim() || null,
+        acquired_date: acquiredDate || null,
+        acquired_place: acquiredPlace.trim() || null,
+        is_favorite: isFavorite,
       })
-      setActiveJobId(null)
-      setDetail(null)
       formPopulatedForJob.current = null
-      await loadPending()
-      onToast('컬렉션에 저장되었습니다!')
-      onSavedToCollection()
+      setManualMode(false)
+      const remaining = await loadPending()
+      onSavedToCollection(!stayInUpload)
+
+      if (stayInUpload) {
+        if (remaining.length > 0) {
+          setActiveJobId(remaining[0].job_id)
+          onToast(`컬렉션에 저장했습니다! 남은 분석 작업(${remaining.length}건)을 이어서 확인합니다.`)
+        } else {
+          setActiveJobId(null)
+          setDetail(null)
+          onToast('컬렉션에 저장했습니다! 다음 굿즈를 등록해 보세요.')
+        }
+      } else {
+        setActiveJobId(null)
+        setDetail(null)
+        onToast('컬렉션에 저장되었습니다!')
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '굿즈 저장에 실패했습니다.')
     } finally {
       setSaving(false)
     }
+  }
+
+  function handleSaveGoods(e: FormEvent) {
+    e.preventDefault()
+    void saveGoods(false)
   }
 
   function resetToUpload() {
@@ -405,13 +583,14 @@ export default function UploadAnalyzeView({
             )}
           </div>
           <p className="muted" style={{ marginTop: 0 }}>
-            사진 1장으로 굿즈 1개를 분석합니다. 업로드 전 브라우저에서 긴 변 1024px로 자동 최적화됩니다.
+            사진 1장으로 굿즈 1개를 분석합니다. 최대 {MAX_BATCH_FILES}장까지 한꺼번에 올려 백그라운드에서 병렬 분석할 수 있습니다.
           </p>
 
           <input
             ref={fileInputRef}
             type="file"
             accept="image/webp,image/jpeg,image/png"
+            multiple
             hidden
             onChange={handleFileSelect}
           />
@@ -450,10 +629,10 @@ export default function UploadAnalyzeView({
 
           {resizing && <p className="muted">이미지 1024px 최적화 중...</p>}
 
-          {resized && (
+          {resizedQueue.length === 1 && (
             <div className="two-col" style={{ marginTop: 12 }}>
               <img
-                src={resized.previewUrl}
+                src={resizedQueue[0].previewUrl}
                 alt="미리보기"
                 style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
               />
@@ -462,28 +641,130 @@ export default function UploadAnalyzeView({
                   <strong>최적화 완료</strong>
                 </p>
                 <p className="muted">
-                  해상도: {resized.width} × {resized.height}px
+                  해상도: {resizedQueue[0].width} × {resizedQueue[0].height}px
                   <br />
-                  용량: {formatKb(resized.originalSizeBytes)} → <strong>{formatKb(resized.resizedSizeBytes)}</strong>
+                  용량: {formatKb(resizedQueue[0].originalSizeBytes)} →{' '}
+                  <strong>{formatKb(resizedQueue[0].resizedSizeBytes)}</strong>
                 </p>
-                <div className="row" style={{ marginTop: 16 }}>
+                <div className="row" style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '5px 10px', fontSize: '0.84rem' }}
+                    disabled={uploading || transforming}
+                    onClick={() => void handleTransformQueuedImage(resizedQueue[0].id, { rotateDeg: 90 })}
+                  >
+                    ↻ 90° 회전
+                  </button>
+                  {resizedQueue[0].width !== resizedQueue[0].height && (
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ padding: '5px 10px', fontSize: '0.84rem' }}
+                      disabled={uploading || transforming}
+                      onClick={() => void handleTransformQueuedImage(resizedQueue[0].id, { squareCrop: true })}
+                    >
+                      ⬜ 1:1 중앙 크롭
+                    </button>
+                  )}
+                </div>
+                <div className="row" style={{ marginTop: 12 }}>
                   <button
                     type="button"
                     className="btn btn-primary"
-                    disabled={uploading}
-                    onClick={handleRequestAnalysis}
+                    disabled={uploading || transforming || resizing}
+                    onClick={() => void handleRequestAnalysis()}
                   >
-                    {uploading ? '업로드 및 분석 요청 중...' : 'AI 분석 요청하기'}
+                    {uploading ? '업로드 및 분석 요청 중...' : transforming ? '이미지 편집 중...' : 'AI 분석 요청하기'}
                   </button>
                   <button
                     type="button"
                     className="btn"
-                    disabled={uploading}
-                    onClick={() => setResized(null)}
+                    disabled={uploading || transforming || resizedQueue.length >= MAX_BATCH_FILES}
+                    onClick={() => fileInputRef.current?.click()}
                   >
-                    다시 선택
+                    + 사진 추가
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={uploading || transforming}
+                    onClick={clearQueuedImages}
+                  >
+                    초기화
                   </button>
                 </div>
+              </div>
+            </div>
+          )}
+
+          {resizedQueue.length > 1 && (
+            <div style={{ marginTop: 14 }}>
+              <div className="row space-between" style={{ marginBottom: 10 }}>
+                <strong>
+                  업로드 대기 ({resizedQueue.length} / {MAX_BATCH_FILES}장)
+                </strong>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={uploading || resizedQueue.length >= MAX_BATCH_FILES}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    + 사진 추가
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={uploading}
+                    onClick={clearQueuedImages}
+                  >
+                    전체 지우기
+                  </button>
+                </div>
+              </div>
+
+              <div className="batch-grid">
+                {resizedQueue.map((item) => (
+                  <div key={item.id} className="batch-thumb-card">
+                    <img src={item.previewUrl} alt={item.filename} className="batch-thumb-img" />
+                    <button
+                      type="button"
+                      className="batch-rotate-btn"
+                      disabled={uploading || transforming}
+                      aria-label="90도 회전"
+                      title="90도 회전"
+                      onClick={() => void handleTransformQueuedImage(item.id, { rotateDeg: 90 })}
+                    >
+                      ↻
+                    </button>
+                    <button
+                      type="button"
+                      className="batch-remove-btn"
+                      disabled={uploading || transforming}
+                      aria-label="사진 제거"
+                      onClick={() => removeQueuedImage(item.id)}
+                    >
+                      ×
+                    </button>
+                    <div className="batch-thumb-meta">{formatKb(item.resizedSizeBytes)}</div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="row" style={{ marginTop: 14 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={uploading || transforming || resizing}
+                  onClick={() => void handleRequestAnalysis()}
+                >
+                  {uploading && uploadProgress
+                    ? `업로드 중 (${uploadProgress.done}/${uploadProgress.total})...`
+                    : transforming
+                      ? '이미지 편집 중...'
+                      : `${resizedQueue.length}장 한꺼번에 AI 분석 요청`}
+                </button>
               </div>
             </div>
           )}
@@ -561,6 +842,9 @@ export default function UploadAnalyzeView({
                     setCategory('')
                     setTags([])
                     setMemo('')
+                    setAcquiredDate('')
+                    setAcquiredPlace('')
+                    setIsFavorite(false)
                     setManualMode(true)
                   }}
                 >
@@ -749,6 +1033,30 @@ export default function UploadAnalyzeView({
                 )}
               </div>
 
+              <div className="form-two-col">
+                <div className="field">
+                  <label htmlFor="goods-acquired-date">획득일 (선택)</label>
+                  <input
+                    id="goods-acquired-date"
+                    type="date"
+                    className="input"
+                    value={acquiredDate}
+                    onChange={(e) => setAcquiredDate(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="goods-acquired-place">획득 장소 (선택)</label>
+                  <input
+                    id="goods-acquired-place"
+                    className="input"
+                    value={acquiredPlace}
+                    onChange={(e) => setAcquiredPlace(e.target.value)}
+                    placeholder="예: 교토 기요미즈데라"
+                    maxLength={200}
+                  />
+                </div>
+              </div>
+
               <div className="field">
                 <label htmlFor="goods-memo">메모 (선택)</label>
                 <textarea
@@ -757,14 +1065,38 @@ export default function UploadAnalyzeView({
                   rows={2}
                   value={memo}
                   onChange={(e) => setMemo(e.target.value)}
-                  placeholder="구매 장소나 기억해 두고 싶은 내용"
+                  placeholder="구매 계기나 기억해 두고 싶은 내용"
                   maxLength={2000}
                 />
               </div>
 
-              <button type="submit" className="btn btn-primary" style={{ width: '100%' }} disabled={saving}>
-                {saving ? '저장 중...' : '컬렉션에 저장하기'}
-              </button>
+              <div className="field">
+                <label className="favorite-toggle-label">
+                  <input
+                    type="checkbox"
+                    checked={isFavorite}
+                    onChange={(e) => setIsFavorite(e.target.checked)}
+                  />
+                  <span>♥ 즐겨찾기에 추가</span>
+                </label>
+              </div>
+
+              <div className="save-actions">
+                <button type="submit" className="btn btn-primary" style={{ flex: 1 }} disabled={saving}>
+                  {saving ? '저장 중...' : '컬렉션에 저장하기'}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={saving}
+                  onClick={() => void saveGoods(true)}
+                >
+                  {pendingItems.filter((p) => p.job_id !== detail.job_id).length > 0
+                    ? `저장 후 다음 분석 보기 (${pendingItems.filter((p) => p.job_id !== detail.job_id).length})`
+                    : '저장 후 계속 등록'}
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -774,7 +1106,7 @@ export default function UploadAnalyzeView({
         <CameraModal
           onCapture={(file) => {
             setCameraOpen(false)
-            void processSelectedFile(file)
+            void processSelectedFiles([file])
           }}
           onClose={() => setCameraOpen(false)}
         />
