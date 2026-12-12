@@ -18,6 +18,10 @@ celery_app.conf.update(
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
+    task_ignore_result=True,
+    result_expires=3600,
+    task_soft_time_limit=45,
+    task_time_limit=60,
     broker_connection_retry_on_startup=True,
     beat_schedule={
         "reconcile-unqueued-jobs-every-minute": {
@@ -40,6 +44,6 @@ celery_app.conf.update(
 )
 
 
-@celery_app.task(name="gem.ping")
+@celery_app.task(name="gem.ping", ignore_result=False)
 def ping() -> str:
     return "pong"
