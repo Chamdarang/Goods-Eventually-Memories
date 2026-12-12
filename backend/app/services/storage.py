@@ -4,9 +4,11 @@ import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from threading import Lock
+from typing import Any
 from urllib.parse import quote
 
 import boto3
+from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError
 
 from app.core.config import BACKEND_DIR, settings
@@ -80,7 +82,14 @@ class FakeStorageClient(StorageClient):
 
 class S3StorageClient(StorageClient):
     def __init__(self) -> None:
-        client_kwargs: dict[str, str] = {"region_name": settings.aws_region}
+        client_kwargs: dict[str, Any] = {
+            "region_name": settings.aws_region,
+            "config": BotocoreConfig(
+                connect_timeout=5,
+                read_timeout=15,
+                retries={"max_attempts": 2, "mode": "standard"},
+            ),
+        }
         if settings.aws_access_key_id and settings.aws_secret_access_key:
             client_kwargs["aws_access_key_id"] = settings.aws_access_key_id
             client_kwargs["aws_secret_access_key"] = settings.aws_secret_access_key

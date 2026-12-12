@@ -76,6 +76,11 @@ def _collect_queue_metrics(db: Session) -> dict[str, int] | None:
 
 @router.get("/health")
 def health_check(response: Response, db: Session = Depends(get_db)) -> dict[str, object]:
+    """컨테이너/로드밸런서 주기 헬스체크용 경량 엔드포인트.
+
+    Redis 장애 시에도 핵심 API(로그인·컬렉션)는 정상 동작해야 하므로(Invariant 6),
+    DB 정상 여부에 따라 HTTP 200/503을 결정하고 Redis 상태는 degraded로 분리 보고한다.
+    """
     db_ok = False
     try:
         db.execute(text("SELECT 1"))
@@ -84,17 +89,28 @@ def health_check(response: Response, db: Session = Depends(get_db)) -> dict[str,
         db_ok = False
 
     redis_ok = check_redis()
-    overall_ok = db_ok and redis_ok
-    queue_metrics = _collect_queue_metrics(db) if db_ok else None
 
-    if not overall_ok:
+    if not db_ok:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
 
     return {
-        "status": "ok" if overall_ok else "degraded",
+        "status": "ok" if (db_ok and redis_ok) else "degraded",
         "dependencies": {
             "database": "ok" if db_ok else "error",
             "redis": "ok" if redis_ok else "error",
         },
-        "queue": queue_metrics,
+        "features": {
+            "core_api": "ok" if db_ok else "error",
+            "async_analysis": "ok" if (db_ok and redis_ok) else "degraded",
+        },
     }
+
+
+@router.get("/health/queue")
+def health_queue_metrics(response: Response, db: Session = Depends(get_db)) -> dict[str, object]:
+    """운영 모니터링용 비동기 큐 적체 지표 (미발행·고착·만료중 건수)."""
+    metrics = _collect_queue_metrics(db)
+    if metrics is None:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+        return {"status": "error", "queue": None}
+    return {"status": "ok", "queue": metrics}

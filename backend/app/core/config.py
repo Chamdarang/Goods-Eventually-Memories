@@ -19,6 +19,10 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://gem:gem_dev_password@localhost:5433/gem"
     test_database_url: str = "postgresql+psycopg://gem:gem_dev_password@localhost:5433/gem_test"
+    db_pool_size: int = 5
+    db_max_overflow: int = 5
+    db_pool_timeout: int = 10
+    db_pool_recycle: int = 1800
 
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/1"
@@ -54,7 +58,28 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     def validate_runtime_safety(self) -> None:
-        if self.app_env.lower() == "production":
+        env = self.app_env.strip().lower()
+        allowed_envs = {"development", "test", "staging", "production"}
+        if env not in allowed_envs:
+            raise RuntimeError(
+                f"허용되지 않은 APP_ENV 값입니다: {self.app_env!r} (허용: {', '.join(sorted(allowed_envs))})"
+            )
+
+        storage_backend = self.storage_backend.strip().lower()
+        allowed_storages = {"fake", "local", "s3"}
+        if storage_backend not in allowed_storages:
+            raise RuntimeError(
+                f"허용되지 않은 STORAGE_BACKEND 값입니다: {self.storage_backend!r}"
+            )
+
+        ai_provider = self.ai_provider.strip().lower()
+        allowed_providers = {"mock", "openai", "gemini"}
+        if ai_provider not in allowed_providers:
+            raise RuntimeError(
+                f"허용되지 않은 AI_PROVIDER 값입니다: {self.ai_provider!r}"
+            )
+
+        if env == "production":
             if (
                 not self.jwt_secret_key
                 or self.jwt_secret_key.startswith("change-me")
@@ -63,8 +88,14 @@ class Settings(BaseSettings):
                 raise RuntimeError("Production 환경에서는 32바이트 이상의 안전한 JWT_SECRET_KEY가 필요합니다.")
             if not self.cookie_secure:
                 raise RuntimeError("Production 환경에서는 COOKIE_SECURE=true가 필수입니다.")
-            if self.storage_backend.lower() != "s3":
+            if storage_backend != "s3":
                 raise RuntimeError("Production 환경에서는 STORAGE_BACKEND=s3가 필수입니다.")
+            if not self.aws_s3_bucket.strip():
+                raise RuntimeError("Production 환경에서는 AWS_S3_BUCKET 설정이 필수입니다.")
+            if ai_provider == "mock":
+                raise RuntimeError("Production 환경에서는 AI_PROVIDER=mock을 사용할 수 없습니다.")
+            if not self.ai_api_key.strip() or not self.ai_model_name.strip():
+                raise RuntimeError("Production 환경에서는 AI_API_KEY와 AI_MODEL_NAME이 필수입니다.")
 
 
 settings = Settings()

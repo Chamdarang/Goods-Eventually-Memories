@@ -32,7 +32,7 @@ services:
     logging: *default-logging
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "127.0.0.1:6379:6379"
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
     volumes:
       - gem_redis_data:/data
     healthcheck:
@@ -71,7 +71,7 @@ services:
       postgres:
         condition: service_healthy
       redis:
-        condition: service_healthy
+        condition: service_started
 
   worker:
     profiles: ["app"]
@@ -79,6 +79,7 @@ services:
       context: ./backend
     container_name: gem-worker
     restart: unless-stopped
+    stop_grace_period: 75s
     logging: *default-logging
     env_file:
       - .env
@@ -89,7 +90,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
     volumes:
       - ./backend:/app
-    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "--loglevel=info", "--max-tasks-per-child=200"]
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "--max-tasks-per-child=200"]
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app:celery_app inspect ping -d celery@$$HOSTNAME || exit 1"]
       interval: 30s
