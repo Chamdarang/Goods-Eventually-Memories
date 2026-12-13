@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { goodsApi, tagsApi } from '../api/client'
 import {
   CATEGORY_LABELS,
@@ -9,6 +9,7 @@ import {
   type GoodsSort,
   type TagItem,
 } from '../types/api'
+import GoodsDetailModal, { type GoodsEditPayload } from './GoodsDetailModal'
 
 const TAG_COLLAPSE_LIMIT = 12
 
@@ -33,12 +34,6 @@ function readCollectionQuery(): {
   const rawPage = Number(params.get('page') ?? '1')
   const page = Number.isInteger(rawPage) && rawPage >= 1 ? rawPage : 1
   return { category, tag, q, favorite, sort, page }
-}
-
-function formatDateKo(iso: string): string {
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })
 }
 
 interface CollectionViewProps {
@@ -71,15 +66,6 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
 
   // 상세 / 수정 모달 state
   const [selectedDetail, setSelectedDetail] = useState<GoodsDetail | null>(null)
-  const [editing, setEditing] = useState(false)
-  const [editName, setEditName] = useState('')
-  const [editCategory, setEditCategory] = useState<GoodsCategory>('KEYRING')
-  const [editMemo, setEditMemo] = useState('')
-  const [editAcquiredDate, setEditAcquiredDate] = useState('')
-  const [editAcquiredPlace, setEditAcquiredPlace] = useState('')
-  const [editFavorite, setEditFavorite] = useState(false)
-  const [editTags, setEditTags] = useState<string[]>([])
-  const [editTagInput, setEditTagInput] = useState('')
   const [mutating, setMutating] = useState(false)
 
   // 필터/페이지 상태를 URL 쿼리와 동기화
@@ -168,14 +154,6 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
       const detail = await goodsApi.detail(goodsId)
       if (seq !== detailSeqRef.current) return
       setSelectedDetail(detail)
-      setEditing(false)
-      setEditName(detail.name)
-      setEditCategory(detail.category)
-      setEditMemo(detail.memo ?? '')
-      setEditAcquiredDate(detail.acquired_date ?? '')
-      setEditAcquiredPlace(detail.acquired_place ?? '')
-      setEditFavorite(detail.is_favorite)
-      setEditTags(detail.tags)
     } catch (err) {
       if (seq !== detailSeqRef.current) return
       setError(err instanceof Error ? err.message : '상세 정보를 불러오지 못했습니다.')
@@ -196,34 +174,6 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     },
     [items, selectedIndex, openDetail],
   )
-
-  // 상세 모달 키보드 UX: ESC 닫기, 좌/우 화살표로 이전·다음 굿즈 탐색
-  useEffect(() => {
-    if (!selectedDetail) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        if (editing) {
-          setEditing(false)
-        } else {
-          setSelectedDetail(null)
-        }
-        return
-      }
-      if (editing) return
-      const target = e.target as HTMLElement | null
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-      if (e.key === 'ArrowLeft' && hasPrevItem) {
-        e.preventDefault()
-        navigateDetail(-1)
-      } else if (e.key === 'ArrowRight' && hasNextItem) {
-        e.preventDefault()
-        navigateDetail(1)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedDetail, editing, hasPrevItem, hasNextItem, navigateDetail])
 
   const hasActiveFilter = Boolean(selectedCategory || selectedTag || committedQuery || favoriteOnly)
 
@@ -250,13 +200,16 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     }
   }, [])
 
+  const fetchCollectionRef = useRef(fetchCollection)
+  fetchCollectionRef.current = fetchCollection
+
   // 장시간 탭 방치 후 복귀 시 단기 Presigned URL 만료를 자동 갱신 (10분 기준)
   useEffect(() => {
     const STALE_URL_MS = 10 * 60 * 1000
     const onVisibilityChange = () => {
       if (document.visibilityState !== 'visible') return
       if (Date.now() - lastFetchedAtRef.current >= STALE_URL_MS) {
-        void fetchCollection()
+        void fetchCollectionRef.current()
         if (selectedDetailIdRef.current) {
           void refreshDetailImageOnly(selectedDetailIdRef.current)
         }
@@ -264,7 +217,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  })
+  }, [refreshDetailImageOnly])
 
   function handleImageLoadError() {
     const now = Date.now()
@@ -282,21 +235,14 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     inFlightFavoriteIdsRef.current.add(goodsId)
     setItems((prev) => prev.map((it) => (it.id === goodsId ? { ...it, is_favorite: nextValue } : it)))
     setSelectedDetail((prev) => (prev && prev.id === goodsId ? { ...prev, is_favorite: nextValue } : prev))
-    if (selectedDetailIdRef.current === goodsId) {
-      setEditFavorite(nextValue)
-    }
     try {
       await goodsApi.update(goodsId, { is_favorite: nextValue })
       if (favoriteOnly && !nextValue) {
         await fetchCollection()
       }
     } catch (err) {
-      // 실패 시 목록·상세 모달·현재 열린 모달의 편집 체크박스 상태를 모두 이전 값으로 롤백
       setItems((prev) => prev.map((it) => (it.id === goodsId ? { ...it, is_favorite: !nextValue } : it)))
       setSelectedDetail((prev) => (prev && prev.id === goodsId ? { ...prev, is_favorite: !nextValue } : prev))
-      if (selectedDetailIdRef.current === goodsId) {
-        setEditFavorite(!nextValue)
-      }
       setError(err instanceof Error ? err.message : '즐겨찾기 변경에 실패했습니다.')
       await fetchCollection()
     } finally {
@@ -315,37 +261,27 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
   })()
   const hiddenTagCount = Math.max(0, tags.length - visibleTags.length)
 
-  async function handleUpdate(e: FormEvent) {
-    e.preventDefault()
-    if (!selectedDetail) return
+  async function handleUpdate(goodsId: string, payload: GoodsEditPayload): Promise<boolean> {
     setMutating(true)
     try {
-      const updated = await goodsApi.update(selectedDetail.id, {
-        name: editName.trim(),
-        category: editCategory,
-        tags: editTags,
-        memo: editMemo.trim() || null,
-        acquired_date: editAcquiredDate || null,
-        acquired_place: editAcquiredPlace.trim() || null,
-        is_favorite: editFavorite,
-      })
+      const updated = await goodsApi.update(goodsId, payload)
       setSelectedDetail(updated)
-      setEditing(false)
       await fetchCollection()
       onToast('굿즈 정보가 수정되었습니다.')
+      return true
     } catch (err) {
       setError(err instanceof Error ? err.message : '수정에 실패했습니다.')
+      return false
     } finally {
       setMutating(false)
     }
   }
 
-  async function handleDelete() {
-    if (!selectedDetail) return
-    if (!window.confirm(`"${selectedDetail.name}" 굿즈를 컬렉션에서 삭제할까요?`)) return
+  async function handleDelete(detail: GoodsDetail) {
+    if (!window.confirm(`"${detail.name}" 굿즈를 컬렉션에서 삭제할까요?`)) return
     setMutating(true)
     try {
-      await goodsApi.remove(selectedDetail.id)
+      await goodsApi.remove(detail.id)
       setSelectedDetail(null)
       await fetchCollection()
       onToast('굿즈가 삭제되었습니다.')
@@ -354,13 +290,6 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     } finally {
       setMutating(false)
     }
-  }
-
-  function addEditTag() {
-    const cleaned = editTagInput.trim().replace(/\s+/g, ' ').toLowerCase()
-    if (!cleaned || editTags.includes(cleaned) || editTags.length >= 10) return
-    setEditTags([...editTags, cleaned])
-    setEditTagInput('')
   }
 
   return (
@@ -591,247 +520,27 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
 
       {/* 상세 / 수정 모달 */}
       {selectedDetail && (
-        <div className="modal-backdrop" onClick={() => setSelectedDetail(null)}>
-          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <div className="row space-between" style={{ marginBottom: 14 }}>
-              <h3 style={{ margin: 0 }}>{editing ? '굿즈 정보 수정' : selectedDetail.name}</h3>
-              <div className="row">
-                {!editing && selectedIndex >= 0 && items.length > 1 && (
-                  <div className="row" style={{ gap: 4 }}>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: '4px 10px' }}
-                      disabled={!hasPrevItem}
-                      onClick={() => navigateDetail(-1)}
-                      title="이전 굿즈 (←)"
-                    >
-                      ‹
-                    </button>
-                    <span className="muted" style={{ fontSize: '0.8rem', minWidth: 42, textAlign: 'center' }}>
-                      {selectedIndex + 1} / {items.length}
-                    </span>
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: '4px 10px' }}
-                      disabled={!hasNextItem}
-                      onClick={() => navigateDetail(1)}
-                      title="다음 굿즈 (→)"
-                    >
-                      ›
-                    </button>
-                  </div>
-                )}
-                <button type="button" className="btn btn-ghost" onClick={() => setSelectedDetail(null)}>
-                  닫기
-                </button>
-              </div>
-            </div>
-
-            <div className="two-col">
-              <img
-                src={selectedDetail.image_url}
-                alt={selectedDetail.name}
-                style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
-                onError={handleImageLoadError}
-              />
-
-              {!editing ? (
-                <div>
-                  <div className="row space-between" style={{ marginBottom: 12 }}>
-                    <div className="row">
-                      <span className="chip">{CATEGORY_LABELS[selectedDetail.category]}</span>
-                      <button
-                        type="button"
-                        className={`chip chip-clickable ${selectedDetail.is_favorite ? 'chip-favorite-active' : ''}`}
-                        onClick={() => void toggleFavorite(selectedDetail.id, !selectedDetail.is_favorite)}
-                      >
-                        {selectedDetail.is_favorite ? '♥ 즐겨찾기' : '♡ 즐겨찾기'}
-                      </button>
-                    </div>
-                    <span className="muted" style={{ fontSize: '0.82rem' }}>
-                      등록일 {formatDateKo(selectedDetail.created_at)}
-                    </span>
-                  </div>
-                  {(selectedDetail.acquired_date || selectedDetail.acquired_place) && (
-                    <div className="memory-meta-box" style={{ marginBottom: 12 }}>
-                      {selectedDetail.acquired_date && (
-                        <div>
-                          <span className="muted">획득일</span> <strong>{selectedDetail.acquired_date}</strong>
-                        </div>
-                      )}
-                      {selectedDetail.acquired_place && (
-                        <div>
-                          <span className="muted">획득 장소</span> <strong>{selectedDetail.acquired_place}</strong>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                  {selectedDetail.tags.length > 0 && (
-                    <div style={{ marginBottom: 12 }}>
-                      <div className="muted" style={{ marginBottom: 4 }}>
-                        태그 (클릭하여 필터링)
-                      </div>
-                      <div className="chip-list">
-                        {selectedDetail.tags.map((t) => (
-                          <button
-                            key={t}
-                            type="button"
-                            className={`chip chip-clickable ${selectedTag === t ? 'chip-active' : ''}`}
-                            onClick={() => {
-                              setSelectedTag(t)
-                              setPage(1)
-                              setSelectedDetail(null)
-                            }}
-                          >
-                            #{t}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {selectedDetail.memo && (
-                    <div style={{ marginBottom: 14 }}>
-                      <div className="muted" style={{ marginBottom: 4 }}>
-                        메모
-                      </div>
-                      <p style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{selectedDetail.memo}</p>
-                    </div>
-                  )}
-                  <div className="row" style={{ marginTop: 18 }}>
-                    <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>
-                      수정
-                    </button>
-                    <button type="button" className="btn btn-danger" disabled={mutating} onClick={handleDelete}>
-                      삭제
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <form onSubmit={handleUpdate}>
-                  <div className="field">
-                    <label>이름</label>
-                    <input
-                      className="input"
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      required
-                      maxLength={100}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>종류</label>
-                    <select
-                      className="select"
-                      value={editCategory}
-                      onChange={(e) => setEditCategory(e.target.value as GoodsCategory)}
-                    >
-                      {GOODS_CATEGORIES.map((cat) => (
-                        <option key={cat} value={cat}>
-                          {CATEGORY_LABELS[cat]}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label>태그</label>
-                    <div className="chip-list" style={{ marginBottom: 6 }}>
-                      {editTags.map((t) => (
-                        <span key={t} className="chip">
-                          #{t}
-                          <button
-                            type="button"
-                            onClick={() => setEditTags(editTags.filter((x) => x !== t))}
-                            style={{ border: 'none', background: 'none', cursor: 'pointer', padding: 0 }}
-                          >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                    <div className="row">
-                      <input
-                        className="input"
-                        list="gem-edit-existing-tags"
-                        style={{ flex: 1 }}
-                        value={editTagInput}
-                        onChange={(e) => setEditTagInput(e.target.value)}
-                        placeholder="태그 입력 후 Enter"
-                        maxLength={40}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !e.nativeEvent.isComposing && editTagInput.trim()) {
-                            e.preventDefault()
-                            addEditTag()
-                          }
-                        }}
-                      />
-                      <datalist id="gem-edit-existing-tags">
-                        {tags
-                          .filter((t) => !editTags.includes(t.name))
-                          .map((t) => (
-                            <option key={t.id} value={t.name} />
-                          ))}
-                      </datalist>
-                      <button type="button" className="btn" onClick={addEditTag}>
-                        추가
-                      </button>
-                    </div>
-                  </div>
-                  <div className="form-two-col">
-                    <div className="field">
-                      <label>획득일</label>
-                      <input
-                        type="date"
-                        className="input"
-                        value={editAcquiredDate}
-                        onChange={(e) => setEditAcquiredDate(e.target.value)}
-                      />
-                    </div>
-                    <div className="field">
-                      <label>획득 장소</label>
-                      <input
-                        className="input"
-                        value={editAcquiredPlace}
-                        onChange={(e) => setEditAcquiredPlace(e.target.value)}
-                        placeholder="예: 교토 기요미즈데라"
-                        maxLength={200}
-                      />
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>메모</label>
-                    <textarea
-                      className="textarea"
-                      rows={2}
-                      value={editMemo}
-                      onChange={(e) => setEditMemo(e.target.value)}
-                      maxLength={2000}
-                    />
-                  </div>
-                  <div className="field">
-                    <label className="favorite-toggle-label">
-                      <input
-                        type="checkbox"
-                        checked={editFavorite}
-                        onChange={(e) => setEditFavorite(e.target.checked)}
-                      />
-                      <span>♥ 즐겨찾기</span>
-                    </label>
-                  </div>
-                  <div className="row">
-                    <button type="submit" className="btn btn-primary" disabled={mutating}>
-                      {mutating ? '저장 중...' : '저장'}
-                    </button>
-                    <button type="button" className="btn" onClick={() => setEditing(false)}>
-                      취소
-                    </button>
-                  </div>
-                </form>
-              )}
-            </div>
-          </div>
-        </div>
+        <GoodsDetailModal
+          detail={selectedDetail}
+          tags={tags}
+          selectedTag={selectedTag}
+          selectedIndex={selectedIndex}
+          totalInPage={items.length}
+          hasPrev={hasPrevItem}
+          hasNext={hasNextItem}
+          mutating={mutating}
+          onClose={() => setSelectedDetail(null)}
+          onNavigate={navigateDetail}
+          onToggleFavorite={toggleFavorite}
+          onSelectTagFilter={(tagName) => {
+            setSelectedTag(tagName)
+            setPage(1)
+            setSelectedDetail(null)
+          }}
+          onUpdate={handleUpdate}
+          onDelete={handleDelete}
+          onImageError={handleImageLoadError}
+        />
       )}
     </div>
   )

@@ -1,11 +1,9 @@
-import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, status
 from sqlalchemy import case, func, or_, select, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -19,7 +17,6 @@ from app.models.user import User
 from app.schemas.analysis import (
     AnalysisCreateResponse,
     AnalysisDetailResponse,
-    AnalysisErrorResponse,
     AnalysisPendingItem,
     AnalysisPendingListResponse,
     AnalysisStatsResponse,
@@ -28,20 +25,17 @@ from app.schemas.analysis import (
     DuplicateGoodsInfo,
     ModelStatsItem,
     is_error_retryable,
-    to_suggestion,
 )
-from app.services.image_validator import validate_uploaded_image
+from app.services.analysis_service import (
+    cancel_analysis_job,
+    create_analysis_job,
+    get_analysis_job_detail,
+)
 from app.services.rate_limit import consume_analysis_rate_limit, refund_analysis_rate_limit
 from app.services.storage import StorageClient, get_storage_client
 from app.worker.tasks import enqueue_analysis_task
 
 router = APIRouter(prefix="/analyses", tags=["analyses"])
-
-
-def _build_image_url(storage: StorageClient, job: AnalysisJob) -> str | None:
-    if job.status == AnalysisJobStatus.EXPIRED.value:
-        return None
-    return storage.generate_presigned_get_url(job.image_key)
 
 
 @router.post("", response_model=AnalysisCreateResponse, status_code=status.HTTP_202_ACCEPTED)
@@ -52,129 +46,15 @@ def create_analysis(
     db: Session = Depends(get_db),
     storage: StorageClient = Depends(get_storage_client),
 ) -> AnalysisCreateResponse:
-    cleaned_key = idempotency_key.strip() if idempotency_key else None
-    if cleaned_key == "":
-        cleaned_key = None
-
-    # 1. Idempotency-Key 중복 확인을 Rate Limit 차감보다 먼저 수행
-    if cleaned_key is not None:
-        existing = db.scalar(
-            select(AnalysisJob).where(
-                AnalysisJob.user_id == current_user.id,
-                AnalysisJob.idempotency_key == cleaned_key,
-            )
-        )
-        if existing is not None:
-            return AnalysisCreateResponse(
-                job_id=existing.id,
-                status=existing.status,
-                image_url=_build_image_url(storage, existing) or "",
-                created_at=existing.created_at,
-            )
-
-    # 2. 제한 바이트(2MB + 1)까지만 읽어 메모리 DoS 방어 후 서버 검증
     raw_bytes = image.file.read(settings.max_image_size_bytes + 1)
-    validated = validate_uploaded_image(raw_bytes)
-
-    # 3. 신규 요청에 대해서만 Redis Rate Limit 검사 및 차감 (Fail-Closed 503)
-    consume_analysis_rate_limit(current_user.id)
-
-    # 4. S3 단일 경로 업로드
-    job_id = uuid4()
-    image_key = f"images/{current_user.id}/{job_id}.{validated.extension}"
-    try:
-        storage.upload_bytes(image_key, validated.data, validated.mime_type)
-    except Exception:
-        refund_analysis_rate_limit(current_user.id)
-        raise AppException(
-            status_code=503,
-            code="STORAGE_UNAVAILABLE",
-            message="이미지 저장소에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
-        )
-
-    # 5. DB에 QUEUED 커밋 (커밋 전 실패·UNIQUE 충돌 시에만 자기 S3 객체 및 쿼터 보상)
-    now = datetime.now(timezone.utc)
-    image_sha256 = hashlib.sha256(validated.data).hexdigest()
-    job = AnalysisJob(
-        id=job_id,
+    return create_analysis_job(
+        raw_bytes=raw_bytes,
+        idempotency_key=idempotency_key,
         user_id=current_user.id,
-        idempotency_key=cleaned_key,
-        status=AnalysisJobStatus.QUEUED.value,
-        image_key=image_key,
-        image_mime_type=validated.mime_type,
-        image_size_bytes=validated.size_bytes,
-        image_sha256=image_sha256,
-        queued_at=now,
-        enqueued_at=None,
+        db=db,
+        storage=storage,
+        enqueue_fn=enqueue_analysis_task,
     )
-    db.add(job)
-    committed = False
-    try:
-        db.commit()
-        committed = True
-    except IntegrityError:
-        db.rollback()
-        _compensate_unregistered_upload(storage, image_key, current_user.id)
-        if cleaned_key is not None:
-            existing = db.scalar(
-                select(AnalysisJob).where(
-                    AnalysisJob.user_id == current_user.id,
-                    AnalysisJob.idempotency_key == cleaned_key,
-                )
-            )
-            if existing is not None:
-                return AnalysisCreateResponse(
-                    job_id=existing.id,
-                    status=existing.status,
-                    image_url=_build_image_url(storage, existing) or "",
-                    created_at=existing.created_at,
-                )
-        raise
-    except Exception:
-        db.rollback()
-        if not committed:
-            _compensate_unregistered_upload(storage, image_key, current_user.id)
-        raise
-
-    # 커밋 완료 이후 refresh 실패는 절대 보상 삭제를 유발하지 않는다 (불변식 3)
-    created_at = now
-    try:
-        db.refresh(job)
-        created_at = job.created_at
-    except Exception:
-        pass
-
-    # 6. Celery 발행 시도 (발행 예외 시 FAILED로 덮어쓰지 않고 QUEUED + enqueued_at=NULL 유지)
-    try:
-        enqueue_analysis_task(job.id)
-        db.execute(
-            update(AnalysisJob)
-            .where(
-                AnalysisJob.id == job.id,
-                AnalysisJob.status == AnalysisJobStatus.QUEUED.value,
-                AnalysisJob.attempt_no == 0,
-                AnalysisJob.enqueued_at.is_(None),
-            )
-            .values(enqueued_at=datetime.now(timezone.utc))
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
-
-    return AnalysisCreateResponse(
-        job_id=job.id,
-        status=AnalysisJobStatus.QUEUED.value,
-        image_url=storage.generate_presigned_get_url(image_key),
-        created_at=created_at,
-    )
-
-
-def _compensate_unregistered_upload(storage: StorageClient, image_key: str, user_id: UUID) -> None:
-    try:
-        storage.delete_object(image_key)
-    except Exception:
-        pass
-    refund_analysis_rate_limit(user_id)
 
 
 @router.post("/check-duplicate", response_model=DuplicateCheckResponse)
@@ -340,50 +220,11 @@ def get_analysis_detail(
     db: Session = Depends(get_db),
     storage: StorageClient = Depends(get_storage_client),
 ) -> AnalysisDetailResponse:
-    job = db.scalar(
-        select(AnalysisJob).where(
-            AnalysisJob.id == job_id,
-            AnalysisJob.user_id == current_user.id,
-        )
-    )
-    if job is None:
-        raise AppException(
-            status_code=404,
-            code="ANALYSIS_NOT_FOUND",
-            message="분석 작업을 찾을 수 없습니다.",
-        )
-
-    suggestion = None
-    if job.status in (AnalysisJobStatus.SUCCEEDED.value, AnalysisJobStatus.SAVED.value) and job.result_json:
-        suggestion = to_suggestion(job.result_json)
-
-    error_info = None
-    if job.status == AnalysisJobStatus.FAILED.value:
-        error_info = AnalysisErrorResponse(
-            code=job.error_code or "ANALYSIS_FAILED",
-            message=job.error_message or "분석에 실패했습니다.",
-            retryable=is_error_retryable(job.error_code),
-        )
-
-    goods_item_id = None
-    if job.status == AnalysisJobStatus.SAVED.value:
-        goods_item_id = db.scalar(
-            select(GoodsItem.id).where(
-                GoodsItem.analysis_job_id == job.id,
-                GoodsItem.user_id == current_user.id,
-            )
-        )
-
-    return AnalysisDetailResponse(
-        job_id=job.id,
-        status=job.status,
-        image_url=_build_image_url(storage, job),
-        suggestion=suggestion,
-        error=error_info,
-        goods_item_id=goods_item_id,
-        completed_at=job.completed_at,
-        expires_at=job.expires_at,
-        created_at=job.created_at,
+    return get_analysis_job_detail(
+        job_id=job_id,
+        user_id=current_user.id,
+        db=db,
+        storage=storage,
     )
 
 
@@ -500,51 +341,10 @@ def cancel_analysis(
     storage: StorageClient = Depends(get_storage_client),
 ) -> Response:
     """미저장 분석 작업을 취소(폐기)하고 EXPIRING 선점·커밋 후 S3 이미지를 정리한다."""
-    job = db.scalar(
-        select(AnalysisJob)
-        .where(
-            AnalysisJob.id == job_id,
-            AnalysisJob.user_id == current_user.id,
-        )
-        .with_for_update()
+    cancel_analysis_job(
+        job_id=job_id,
+        user_id=current_user.id,
+        db=db,
+        storage=storage,
     )
-    if job is None:
-        raise AppException(
-            status_code=404,
-            code="ANALYSIS_NOT_FOUND",
-            message="분석 작업을 찾을 수 없습니다.",
-        )
-
-    if job.status == AnalysisJobStatus.SAVED.value:
-        raise AppException(
-            status_code=409,
-            code="ANALYSIS_ALREADY_SAVED",
-            message="이미 컬렉션에 저장된 분석 작업은 취소할 수 없습니다.",
-        )
-
-    if job.status in (AnalysisJobStatus.EXPIRING.value, AnalysisJobStatus.EXPIRED.value):
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-    image_key = job.image_key
-    job.status = AnalysisJobStatus.EXPIRING.value
-    job.expires_at = None
-    if job.result_json is None:
-        job.error_code = "CANCELLED_BY_USER"
-        job.error_message = None
-    db.commit()
-
-    try:
-        storage.delete_object(image_key)
-    except Exception:
-        return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-    db.execute(
-        update(AnalysisJob)
-        .where(
-            AnalysisJob.id == job_id,
-            AnalysisJob.status == AnalysisJobStatus.EXPIRING.value,
-        )
-        .values(status=AnalysisJobStatus.EXPIRED.value)
-    )
-    db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

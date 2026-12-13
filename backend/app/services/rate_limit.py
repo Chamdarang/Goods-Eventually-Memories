@@ -1,8 +1,9 @@
 from datetime import datetime, timedelta
+from threading import Lock
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from redis import Redis
+from redis import ConnectionPool, Redis
 
 from app.core.config import settings
 from app.core.errors import AppException
@@ -62,13 +63,26 @@ return 0
 """
 
 
+_redis_pools: dict[str, ConnectionPool] = {}
+_redis_pools_lock = Lock()
+
+
 def get_redis_client() -> Redis:
-    return Redis.from_url(
-        settings.redis_url,
-        decode_responses=True,
-        socket_connect_timeout=1,
-        socket_timeout=1,
-    )
+    url = settings.redis_url
+    pool = _redis_pools.get(url)
+    if pool is None:
+        with _redis_pools_lock:
+            pool = _redis_pools.get(url)
+            if pool is None:
+                pool = ConnectionPool.from_url(
+                    url,
+                    decode_responses=True,
+                    socket_connect_timeout=1,
+                    socket_timeout=1,
+                    max_connections=20,
+                )
+                _redis_pools[url] = pool
+    return Redis(connection_pool=pool)
 
 
 def check_login_rate_limit(client_ip: str, username: str) -> None:

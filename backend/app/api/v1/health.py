@@ -1,26 +1,27 @@
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Response, status
-from redis import Redis
 from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.db.session import get_db
 from app.models.analysis_job import AnalysisJob
 from app.models.enums import AnalysisJobStatus
+from app.services.rate_limit import get_redis_client
 
 router = APIRouter(tags=["health"])
 
 
 def check_redis() -> bool:
-    client = Redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1)
+    client = None
     try:
+        client = get_redis_client()
         return bool(client.ping())
     except Exception:
         return False
     finally:
-        client.close()
+        if client is not None:
+            client.close()
 
 
 def _collect_queue_metrics(db: Session) -> dict[str, int] | None:

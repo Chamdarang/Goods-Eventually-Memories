@@ -17,6 +17,7 @@ from app.worker.tasks import MAX_AUTO_RETRIES, enqueue_analysis_task
 RECONCILE_GRACE_SECONDS = 30
 QUEUE_TIMEOUT_MINUTES = 10
 PROCESSING_LEASE_MINUTES = 3
+BATCH_LIMIT = 100
 
 
 def run_expire_unsaved_jobs(
@@ -29,11 +30,23 @@ def run_expire_unsaved_jobs(
     current = now or datetime.now(timezone.utc)
     storage_client = storage or get_storage_client()
 
-    # 1단계: 조건부 UPDATE로 EXPIRING 선점 후 반드시 DB 커밋
+    # 1단계: 조건부 UPDATE로 EXPIRING 선점 후 반드시 DB 커밋 (1회 최대 BATCH_LIMIT건)
     with session_factory() as db:
+        target_ids = (
+            select(AnalysisJob.id)
+            .where(
+                AnalysisJob.status.in_(
+                    (AnalysisJobStatus.SUCCEEDED.value, AnalysisJobStatus.FAILED.value)
+                ),
+                AnalysisJob.expires_at.is_not(None),
+                AnalysisJob.expires_at <= current,
+            )
+            .limit(BATCH_LIMIT)
+        )
         claimed_rows = db.execute(
             update(AnalysisJob)
             .where(
+                AnalysisJob.id.in_(target_ids),
                 AnalysisJob.status.in_(
                     (AnalysisJobStatus.SUCCEEDED.value, AnalysisJobStatus.FAILED.value)
                 ),
@@ -45,12 +58,14 @@ def run_expire_unsaved_jobs(
         ).all()
         db.commit()
 
-    # 2단계: 선점 완료된 작업 + 이전 중단/삭제 실패로 남은 모든 EXPIRING 작업 처리
+    # 2단계: 선점 완료된 작업 + 이전 중단/삭제 실패로 남은 EXPIRING 작업 처리
+    # updated_at ASC 순으로 라운드 로빈 처리해 반복 실패 행의 기아(Starvation) 현상 방지
     with session_factory() as db:
         expiring_rows = db.execute(
-            select(AnalysisJob.id, AnalysisJob.image_key).where(
-                AnalysisJob.status == AnalysisJobStatus.EXPIRING.value
-            )
+            select(AnalysisJob.id, AnalysisJob.image_key)
+            .where(AnalysisJob.status == AnalysisJobStatus.EXPIRING.value)
+            .order_by(AnalysisJob.updated_at.asc(), AnalysisJob.id.asc())
+            .limit(BATCH_LIMIT)
         ).all()
 
     expired_count = 0
@@ -60,6 +75,16 @@ def run_expire_unsaved_jobs(
             storage_client.delete_object(image_key)
         except Exception:
             failed_delete_count += 1
+            with session_factory() as db:
+                db.execute(
+                    update(AnalysisJob)
+                    .where(
+                        AnalysisJob.id == job_id,
+                        AnalysisJob.status == AnalysisJobStatus.EXPIRING.value,
+                    )
+                    .values(updated_at=datetime.now(timezone.utc))
+                )
+                db.commit()
             continue
 
         with session_factory() as db:
@@ -99,10 +124,12 @@ def run_reconcile_unqueued_jobs(
     # 1) queued_at 기준 10분 초과 장기 대기 → FAILED(QUEUE_UNAVAILABLE) 마감
     with session_factory() as db:
         stale_queued = db.execute(
-            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.queued_at).where(
+            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.queued_at)
+            .where(
                 AnalysisJob.status == AnalysisJobStatus.QUEUED.value,
                 AnalysisJob.queued_at <= timeout_cutoff,
             )
+            .limit(BATCH_LIMIT)
         ).all()
 
     for job_id, observed_attempt, observed_queued_at in stale_queued:
@@ -134,19 +161,33 @@ def run_reconcile_unqueued_jobs(
     # 2) 30초 이상 미발행(enqueued_at IS NULL) + 백오프 도달(next_retry_at <= now) → 재발행
     with session_factory() as db:
         pending_enqueue = db.execute(
-            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.queued_at).where(
+            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.queued_at)
+            .where(
                 AnalysisJob.status == AnalysisJobStatus.QUEUED.value,
                 AnalysisJob.enqueued_at.is_(None),
                 AnalysisJob.queued_at <= reconcile_cutoff,
                 AnalysisJob.queued_at > timeout_cutoff,
                 or_(AnalysisJob.next_retry_at.is_(None), AnalysisJob.next_retry_at <= current),
             )
+            .order_by(AnalysisJob.updated_at.asc(), AnalysisJob.id.asc())
+            .limit(BATCH_LIMIT)
         ).all()
 
     for job_id, observed_attempt, observed_queued_at in pending_enqueue:
         try:
             enqueue_fn(job_id)
         except Exception:
+            with session_factory() as db:
+                db.execute(
+                    update(AnalysisJob)
+                    .where(
+                        AnalysisJob.id == job_id,
+                        AnalysisJob.status == AnalysisJobStatus.QUEUED.value,
+                        AnalysisJob.enqueued_at.is_(None),
+                    )
+                    .values(updated_at=datetime.now(timezone.utc))
+                )
+                db.commit()
             continue
 
         with session_factory() as db:
@@ -179,11 +220,13 @@ def run_recover_stuck_jobs(
 
     with session_factory() as db:
         stuck_rows = db.execute(
-            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.retry_count).where(
+            select(AnalysisJob.id, AnalysisJob.attempt_no, AnalysisJob.retry_count)
+            .where(
                 AnalysisJob.status == AnalysisJobStatus.PROCESSING.value,
                 AnalysisJob.processing_started_at.is_not(None),
                 AnalysisJob.processing_started_at <= lease_cutoff,
             )
+            .limit(BATCH_LIMIT)
         ).all()
 
     requeued = 0

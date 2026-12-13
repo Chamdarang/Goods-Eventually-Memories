@@ -5,8 +5,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from pytest import MonkeyPatch
 
-from app.api.v1 import analyses as analyses_api
 from app.core.config import settings
+from app.services import analysis_service
 from app.services.storage import FakeStorageClient, get_storage_client
 from app.worker.tasks import run_analysis_job
 from tests.conftest import TestingSessionLocal
@@ -50,7 +50,7 @@ def test_yume_internal_analysis_flow_mapping_isolation_and_cleanup(
     client: TestClient, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "internal_api_key", "super-secret-yume-key")
-    monkeypatch.setattr(analyses_api, "enqueue_analysis_task", lambda _jid: None)
+    monkeypatch.setattr(analysis_service, "enqueue_analysis_task", lambda _jid: None)
 
     yume_user_42 = {
         "X-Internal-Api-Key": "super-secret-yume-key",

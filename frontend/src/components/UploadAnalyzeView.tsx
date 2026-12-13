@@ -13,18 +13,13 @@ import {
   computeBlobSha256,
   resizeImageTo1024,
   transformImageBlob,
-  type ResizedImageResult,
 } from '../utils/imageResize'
 import CameraModal from './CameraModal'
+import PendingJobsBanner from './PendingJobsBanner'
+import UploadQueuePreview, { type QueuedImage } from './UploadQueuePreview'
 
 const ACTIVE_JOB_STORAGE_KEY = 'gem_active_analysis_job_id'
 const MAX_BATCH_FILES = 5
-
-interface QueuedImage extends ResizedImageResult {
-  id: string
-  idempotencyKey: string
-  duplicateGoods?: { id: string; name: string } | null
-}
 
 interface UploadAnalyzeViewProps {
   quota: QuotaInfo | null
@@ -32,10 +27,6 @@ interface UploadAnalyzeViewProps {
   onPendingCountChange: (count: number) => void
   onSavedToCollection: (goToCollection: boolean) => void
   onToast: (message: string) => void
-}
-
-function formatKb(bytes: number): string {
-  return `${Math.round(bytes / 1024)} KB`
 }
 
 export default function UploadAnalyzeView({
@@ -545,62 +536,16 @@ export default function UploadAnalyzeView({
       {error && <div className="alert alert-error">{error}</div>}
 
       {/* 재접속·타 기기 미저장 작업 복구 배너 */}
-      {!activeJobId && pendingItems.length > 0 && (
-        <div className="card">
-          <div className="row space-between" style={{ marginBottom: 10 }}>
-            <strong>저장하지 않은 분석 작업 ({pendingItems.length}건)</strong>
-            <span className="muted">24시간 후 자동 정리됩니다</span>
-          </div>
-          <div className="row">
-            {pendingItems.map((item) => (
-              <div
-                key={item.job_id}
-                className="row"
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 10,
-                  padding: '4px 6px',
-                  background: '#fff',
-                  gap: 4,
-                }}
-              >
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: '4px 6px', color: 'var(--text)' }}
-                  onClick={() => {
-                    formPopulatedForJob.current = null
-                    setManualMode(false)
-                    setActiveJobId(item.job_id)
-                  }}
-                >
-                  <img
-                    src={item.image_url}
-                    alt=""
-                    style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
-                  />
-                  <span>
-                    {item.status === 'SUCCEEDED'
-                      ? '결과 확인하기'
-                      : item.status === 'FAILED'
-                        ? '실패 · 확인하기'
-                        : '분석 진행 중'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: '4px 8px', color: 'var(--muted)' }}
-                  title="이 분석 작업 취소"
-                  aria-label="이 분석 작업 취소"
-                  onClick={() => void handleDiscardJob(item.job_id)}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+      {!activeJobId && (
+        <PendingJobsBanner
+          items={pendingItems}
+          onSelectJob={(jobId) => {
+            formPopulatedForJob.current = null
+            setManualMode(false)
+            setActiveJobId(jobId)
+          }}
+          onDiscardJob={(jobId) => void handleDiscardJob(jobId)}
+        />
       )}
 
       {/* 1) 촬영 / 업로드 화면 */}
@@ -661,158 +606,19 @@ export default function UploadAnalyzeView({
 
           {resizing && <p className="muted">이미지 1024px 최적화 중...</p>}
 
-          {resizedQueue.length === 1 && (
-            <div className="two-col" style={{ marginTop: 12 }}>
-              <img
-                src={resizedQueue[0].previewUrl}
-                alt="미리보기"
-                style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
-              />
-              <div>
-                <p style={{ marginTop: 0 }}>
-                  <strong>최적화 완료</strong>
-                </p>
-                {resizedQueue[0].duplicateGoods && (
-                  <div className="alert alert-warn" style={{ padding: '8px 12px', fontSize: '0.85rem' }}>
-                    이미 컬렉션에 동일한 사진이 등록되어 있습니다: <strong>{resizedQueue[0].duplicateGoods.name}</strong>
-                  </div>
-                )}
-                <p className="muted">
-                  해상도: {resizedQueue[0].width} × {resizedQueue[0].height}px
-                  <br />
-                  용량: {formatKb(resizedQueue[0].originalSizeBytes)} →{' '}
-                  <strong>{formatKb(resizedQueue[0].resizedSizeBytes)}</strong>
-                </p>
-                <div className="row" style={{ marginBottom: 12 }}>
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ padding: '5px 10px', fontSize: '0.84rem' }}
-                    disabled={uploading || transforming}
-                    onClick={() => void handleTransformQueuedImage(resizedQueue[0].id, { rotateDeg: 90 })}
-                  >
-                    ↻ 90° 회전
-                  </button>
-                  {resizedQueue[0].width !== resizedQueue[0].height && (
-                    <button
-                      type="button"
-                      className="btn"
-                      style={{ padding: '5px 10px', fontSize: '0.84rem' }}
-                      disabled={uploading || transforming}
-                      onClick={() => void handleTransformQueuedImage(resizedQueue[0].id, { squareCrop: true })}
-                    >
-                      ⬜ 1:1 중앙 크롭
-                    </button>
-                  )}
-                </div>
-                <div className="row" style={{ marginTop: 12 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={uploading || transforming || resizing}
-                    onClick={() => void handleRequestAnalysis()}
-                  >
-                    {uploading ? '업로드 및 분석 요청 중...' : transforming ? '이미지 편집 중...' : 'AI 분석 요청하기'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={uploading || transforming || resizedQueue.length >= MAX_BATCH_FILES}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    + 사진 추가
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={uploading || transforming}
-                    onClick={clearQueuedImages}
-                  >
-                    초기화
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {resizedQueue.length > 1 && (
-            <div style={{ marginTop: 14 }}>
-              <div className="row space-between" style={{ marginBottom: 10 }}>
-                <strong>
-                  업로드 대기 ({resizedQueue.length} / {MAX_BATCH_FILES}장)
-                </strong>
-                <div className="row">
-                  <button
-                    type="button"
-                    className="btn"
-                    disabled={uploading || resizedQueue.length >= MAX_BATCH_FILES}
-                    onClick={() => fileInputRef.current?.click()}
-                  >
-                    + 사진 추가
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={uploading}
-                    onClick={clearQueuedImages}
-                  >
-                    전체 지우기
-                  </button>
-                </div>
-              </div>
-
-              <div className="batch-grid">
-                {resizedQueue.map((item) => (
-                  <div key={item.id} className="batch-thumb-card">
-                    <img src={item.previewUrl} alt={item.filename} className="batch-thumb-img" />
-                    <button
-                      type="button"
-                      className="batch-rotate-btn"
-                      disabled={uploading || transforming}
-                      aria-label="90도 회전"
-                      title="90도 회전"
-                      onClick={() => void handleTransformQueuedImage(item.id, { rotateDeg: 90 })}
-                    >
-                      ↻
-                    </button>
-                    <button
-                      type="button"
-                      className="batch-remove-btn"
-                      disabled={uploading || transforming}
-                      aria-label="사진 제거"
-                      onClick={() => removeQueuedImage(item.id)}
-                    >
-                      ×
-                    </button>
-                    <div className="batch-thumb-meta">
-                      {item.duplicateGoods ? (
-                        <span style={{ color: 'var(--warn-text)', fontWeight: 700 }} title={`중복: ${item.duplicateGoods.name}`}>
-                          중복 사진
-                        </span>
-                      ) : (
-                        formatKb(item.resizedSizeBytes)
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="row" style={{ marginTop: 14 }}>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  disabled={uploading || transforming || resizing}
-                  onClick={() => void handleRequestAnalysis()}
-                >
-                  {uploading && uploadProgress
-                    ? `업로드 중 (${uploadProgress.done}/${uploadProgress.total})...`
-                    : transforming
-                      ? '이미지 편집 중...'
-                      : `${resizedQueue.length}장 한꺼번에 AI 분석 요청`}
-                </button>
-              </div>
-            </div>
-          )}
+          <UploadQueuePreview
+            queue={resizedQueue}
+            maxBatchFiles={MAX_BATCH_FILES}
+            resizing={resizing}
+            transforming={transforming}
+            uploading={uploading}
+            uploadProgress={uploadProgress}
+            onAddMore={() => fileInputRef.current?.click()}
+            onClearAll={clearQueuedImages}
+            onRemoveItem={removeQueuedImage}
+            onTransformItem={(id, opts) => void handleTransformQueuedImage(id, opts)}
+            onRequestAnalysis={() => void handleRequestAnalysis()}
+          />
         </div>
       )}
 

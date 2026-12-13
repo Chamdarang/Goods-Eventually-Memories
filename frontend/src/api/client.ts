@@ -28,6 +28,8 @@ export class ApiRequestError extends Error {
 let accessToken: string | null = null
 let refreshInFlight: Promise<string | null> | null = null
 
+export const UNAUTHORIZED_EVENT = 'gem:unauthorized'
+
 export function setAccessToken(token: string | null): void {
   accessToken = token
 }
@@ -116,6 +118,8 @@ async function apiFetch<T>(
         headers: retryHeaders,
         credentials: 'include',
       })
+    } else {
+      window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
     }
   }
 

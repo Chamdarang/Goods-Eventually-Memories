@@ -4,10 +4,15 @@ from fastapi import APIRouter, Depends, File, Header, Response, UploadFile, stat
 from sqlalchemy.orm import Session
 
 from app.api.internal_deps import get_yume_shadow_user
-from app.api.v1.analyses import cancel_analysis, create_analysis, get_analysis_detail
+from app.core.config import settings
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.analysis import AnalysisCreateResponse, AnalysisDetailResponse
+from app.services.analysis_service import (
+    cancel_analysis_job,
+    create_analysis_job,
+    get_analysis_job_detail,
+)
 from app.services.storage import StorageClient, get_storage_client
 from app.services.yume_mapper import YumePurchaseSuggestion, to_yume_suggestion
 
@@ -27,10 +32,11 @@ def create_internal_analysis(
     storage: StorageClient = Depends(get_storage_client),
 ) -> AnalysisCreateResponse:
     """YUME Spring Boot 서버에서 호출하는 비동기 굿즈 이미지 분석 요청."""
-    return create_analysis(
-        image=image,
+    raw_bytes = image.file.read(settings.max_image_size_bytes + 1)
+    return create_analysis_job(
+        raw_bytes=raw_bytes,
         idempotency_key=idempotency_key,
-        current_user=yume_user,
+        user_id=yume_user.id,
         db=db,
         storage=storage,
     )
@@ -44,9 +50,9 @@ def get_internal_analysis_detail(
     storage: StorageClient = Depends(get_storage_client),
 ) -> InternalAnalysisDetailResponse:
     """YUME Spring Boot 서버에서 분석 상태 및 YUME SpotPurchase 호환 제안 결과를 조회한다."""
-    detail = get_analysis_detail(
+    detail = get_analysis_job_detail(
         job_id=job_id,
-        current_user=yume_user,
+        user_id=yume_user.id,
         db=db,
         storage=storage,
     )
@@ -65,9 +71,10 @@ def delete_internal_analysis(
     storage: StorageClient = Depends(get_storage_client),
 ) -> Response:
     """YUME에서 저장 완료 또는 취소 후 GEM의 임시 분석 이미지를 즉시 정리할 때 호출한다."""
-    return cancel_analysis(
+    cancel_analysis_job(
         job_id=job_id,
-        current_user=yume_user,
+        user_id=yume_user.id,
         db=db,
         storage=storage,
     )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

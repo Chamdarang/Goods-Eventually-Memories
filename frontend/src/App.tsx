@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { analysesApi, authApi, refreshAccessToken } from './api/client'
+import { UNAUTHORIZED_EVENT, analysesApi, authApi, refreshAccessToken } from './api/client'
 import AccountModal from './components/AccountModal'
 import AuthView from './components/AuthView'
 import CollectionView from './components/CollectionView'
@@ -101,6 +101,22 @@ export default function App() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    const onUnauthorized = () => {
+      sessionStorage.removeItem('gem_active_analysis_job_id')
+      setAccountOpen(false)
+      setPendingCount(0)
+      setUser((prev) => {
+        if (prev) {
+          showToast('세션이 만료되었습니다. 다시 로그인해 주세요.')
+        }
+        return null
+      })
+    }
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized)
+  }, [showToast])
 
   async function handleLogout() {
     await authApi.logout()
