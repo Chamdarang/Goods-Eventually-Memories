@@ -195,8 +195,9 @@ export default function App() {
       </header>
 
       <main className="container">
-        {tab === 'upload' && (
+        <div style={{ display: tab === 'upload' ? 'block' : 'none' }}>
           <UploadAnalyzeView
+            isActive={tab === 'upload'}
             quota={user.quota}
             onRefreshMe={loadMe}
             onPendingCountChange={setPendingCount}
@@ -206,7 +207,7 @@ export default function App() {
               if (goToCollection) setTab('collection')
             }}
           />
-        )}
+        </div>
         {tab === 'collection' && (
           <CollectionView
             refreshSignal={collectionRefreshSignal}

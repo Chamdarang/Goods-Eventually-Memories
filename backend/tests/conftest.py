@@ -59,7 +59,7 @@ def clean_test_state() -> Generator[None, None, None]:
     with test_engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE TABLE goods_item_tags, goods_items, tags, analysis_jobs, refresh_tokens, users RESTART IDENTITY CASCADE"
+                "TRUNCATE TABLE ai_call_logs, goods_item_tags, goods_items, tags, analysis_jobs, refresh_tokens, users RESTART IDENTITY CASCADE"
             )
         )
     redis_client = Redis.from_url(settings.redis_url, decode_responses=True)

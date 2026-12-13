@@ -10,7 +10,7 @@ from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.errors import AppException
 from app.db.session import get_db
-from app.models.analysis_job import AnalysisJob
+from app.models.analysis_job import AICallLog, AnalysisJob
 from app.models.enums import AnalysisJobStatus
 from app.models.goods import GoodsItem
 from app.models.user import User
@@ -166,28 +166,59 @@ def get_analysis_stats(
     succeeded_count = int(row[1] or 0)
     failed_count = int(row[2] or 0)
     saved_count = int(row[3] or 0)
-    avg_latency_ms = int(round(float(row[4]))) if row[4] is not None else None
-    total_input_tokens = int(row[5] or 0)
-    total_output_tokens = int(row[6] or 0)
-    total_cost = Decimal(row[7] or 0).quantize(Decimal("0.000001"))
+
+    # 과금 AI 호출 로그(성공 + 파싱실패 + Fencing 폐기 포함)를 우선 집계하고,
+    # 레거시 데이터(ai_call_logs 미기록)만 있는 경우 analysis_jobs로 폴백한다.
+    call_row = db.execute(
+        select(
+            func.count(AICallLog.id),
+            func.avg(AICallLog.latency_ms),
+            func.coalesce(func.sum(AICallLog.input_tokens), 0),
+            func.coalesce(func.sum(AICallLog.output_tokens), 0),
+            func.coalesce(func.sum(AICallLog.estimated_cost_usd), Decimal("0")),
+        ).where(AICallLog.user_id == current_user.id)
+    ).one()
+
+    if int(call_row[0] or 0) > 0:
+        avg_latency_ms = int(round(float(call_row[1]))) if call_row[1] is not None else None
+        total_input_tokens = int(call_row[2] or 0)
+        total_output_tokens = int(call_row[3] or 0)
+        total_cost = Decimal(call_row[4] or 0).quantize(Decimal("0.000001"))
+
+        model_rows = db.execute(
+            select(
+                AICallLog.model_name,
+                func.count(AICallLog.id),
+                func.avg(AICallLog.latency_ms),
+                func.coalesce(func.sum(AICallLog.estimated_cost_usd), Decimal("0")),
+            )
+            .where(AICallLog.user_id == current_user.id)
+            .group_by(AICallLog.model_name)
+            .order_by(func.count(AICallLog.id).desc())
+        ).all()
+    else:
+        avg_latency_ms = int(round(float(row[4]))) if row[4] is not None else None
+        total_input_tokens = int(row[5] or 0)
+        total_output_tokens = int(row[6] or 0)
+        total_cost = Decimal(row[7] or 0).quantize(Decimal("0.000001"))
+
+        model_rows = db.execute(
+            select(
+                AnalysisJob.model_name,
+                func.count(AnalysisJob.id),
+                func.avg(AnalysisJob.latency_ms),
+                func.coalesce(func.sum(AnalysisJob.estimated_cost_usd), Decimal("0")),
+            )
+            .where(
+                AnalysisJob.user_id == current_user.id,
+                AnalysisJob.model_name.is_not(None),
+            )
+            .group_by(AnalysisJob.model_name)
+            .order_by(func.count(AnalysisJob.id).desc())
+        ).all()
 
     finished = succeeded_count + failed_count
     success_rate = round((succeeded_count / finished) * 100.0, 1) if finished > 0 else None
-
-    model_rows = db.execute(
-        select(
-            AnalysisJob.model_name,
-            func.count(AnalysisJob.id),
-            func.avg(AnalysisJob.latency_ms),
-            func.coalesce(func.sum(AnalysisJob.estimated_cost_usd), Decimal("0")),
-        )
-        .where(
-            AnalysisJob.user_id == current_user.id,
-            AnalysisJob.model_name.is_not(None),
-        )
-        .group_by(AnalysisJob.model_name)
-        .order_by(func.count(AnalysisJob.id).desc())
-    ).all()
 
     by_model = [
         ModelStatsItem(
@@ -288,6 +319,7 @@ def retry_analysis(
         .values(
             status=AnalysisJobStatus.QUEUED.value,
             queued_at=now,
+            quota_consumed_at=now,
             next_retry_at=None,
             enqueued_at=None,
             retry_count=0,

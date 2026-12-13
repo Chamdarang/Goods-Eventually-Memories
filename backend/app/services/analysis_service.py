@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from sqlalchemy import select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppException
@@ -75,6 +75,9 @@ def create_analysis_job(
     # 3. 신규 요청에 대해서만 Redis Rate Limit 검사 및 차감 (Fail-Closed 503)
     consume_analysis_rate_limit(user_id)
 
+    # S3 업로드 I/O 동안 읽기 트랜잭션(idle in transaction)으로 DB 커넥션을 점유하지 않도록 종료
+    db.rollback()
+
     # 4. S3 단일 경로 업로드
     job_id = uuid4()
     image_key = f"images/{user_id}/{job_id}.{validated.extension}"
@@ -88,7 +91,9 @@ def create_analysis_job(
             message="이미지 저장소에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
         )
 
-    # 5. DB에 QUEUED 커밋 (커밋 전 실패·UNIQUE 충돌 시에만 자기 S3 객체 및 쿼터 보상)
+    # 5. DB에 QUEUED 커밋
+    # - flush() 실패/UNIQUE 충돌: DB 미반영이 확실하므로 자기 S3 객체 및 쿼터 즉시 보상
+    # - commit() 중 OperationalError(연결 단절 등): 커밋 결과가 불명확하므로 S3 오삭제 방지
     now = datetime.now(timezone.utc)
     image_sha256 = hashlib.sha256(validated.data).hexdigest()
     job = AnalysisJob(
@@ -101,13 +106,15 @@ def create_analysis_job(
         image_size_bytes=validated.size_bytes,
         image_sha256=image_sha256,
         queued_at=now,
+        quota_consumed_at=now,
         enqueued_at=None,
     )
     db.add(job)
-    committed = False
+    flushed = False
     try:
+        db.flush()
+        flushed = True
         db.commit()
-        committed = True
     except IntegrityError:
         db.rollback()
         _compensate_unregistered_upload(storage, image_key, user_id)
@@ -126,9 +133,14 @@ def create_analysis_job(
                     created_at=existing.created_at,
                 )
         raise
+    except OperationalError:
+        db.rollback()
+        if not flushed:
+            _compensate_unregistered_upload(storage, image_key, user_id)
+        raise
     except Exception:
         db.rollback()
-        if not committed:
+        if not flushed:
             _compensate_unregistered_upload(storage, image_key, user_id)
         raise
 

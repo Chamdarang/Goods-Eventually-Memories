@@ -22,6 +22,15 @@ celery_app.conf.update(
     result_expires=3600,
     task_soft_time_limit=45,
     task_time_limit=60,
+    task_default_queue="analysis",
+    task_routes={
+        "gem.process_analysis_job": {"queue": "analysis"},
+        "gem.expire_unsaved_jobs": {"queue": "maintenance"},
+        "gem.reconcile_unqueued_jobs": {"queue": "maintenance"},
+        "gem.recover_stuck_jobs": {"queue": "maintenance"},
+        "gem.cleanup_expired_refresh_tokens": {"queue": "maintenance"},
+        "gem.ping": {"queue": "maintenance"},
+    },
     broker_connection_retry_on_startup=True,
     beat_schedule={
         "reconcile-unqueued-jobs-every-minute": {

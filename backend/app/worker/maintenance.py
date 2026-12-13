@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.db.session import SessionLocal
 from app.models.analysis_job import AnalysisJob
 from app.models.enums import AnalysisJobStatus
-from app.models.user import RefreshToken
+from app.models.goods import GoodsItem, Tag
+from app.models.user import RefreshToken, User
 from app.services.rate_limit import refund_daily_analysis_quota
 from app.services.storage import StorageClient, get_storage_client
 from app.worker.celery_app import celery_app
@@ -100,6 +101,41 @@ def run_expire_unsaved_jobs(
             if updated.rowcount == 1:
                 expired_count += 1
 
+    # 3단계: 탈퇴 진행 중(deleting_at IS NOT NULL)인 계정의 미정리 작업이 0건이면 DB 레코드 최종 삭제
+    with session_factory() as db:
+        deleting_user_ids = list(
+            db.scalars(
+                select(User.id)
+                .where(User.deleting_at.is_not(None))
+                .limit(BATCH_LIMIT)
+            ).all()
+        )
+
+    for del_user_id in deleting_user_ids:
+        with session_factory() as db:
+            locked = db.scalar(
+                select(User)
+                .where(User.id == del_user_id, User.deleting_at.is_not(None))
+                .with_for_update()
+            )
+            if locked is None:
+                continue
+            uncleaned = db.scalar(
+                select(AnalysisJob.id)
+                .where(
+                    AnalysisJob.user_id == locked.id,
+                    AnalysisJob.status != AnalysisJobStatus.EXPIRED.value,
+                )
+                .limit(1)
+            )
+            if uncleaned is None:
+                db.execute(delete(GoodsItem).where(GoodsItem.user_id == locked.id))
+                db.execute(delete(Tag).where(Tag.user_id == locked.id))
+                db.execute(delete(AnalysisJob).where(AnalysisJob.user_id == locked.id))
+                db.execute(delete(RefreshToken).where(RefreshToken.user_id == locked.id))
+                db.execute(delete(User).where(User.id == locked.id))
+                db.commit()
+
     return {
         "claimed": len(claimed_rows),
         "expired": expired_count,
@@ -150,12 +186,12 @@ def run_reconcile_unqueued_jobs(
                     completed_at=current,
                     expires_at=current + timedelta(hours=24),
                 )
-                .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+                .returning(AnalysisJob.user_id, AnalysisJob.quota_consumed_at, AnalysisJob.queued_at)
             ).first()
             db.commit()
             if refund_row is not None:
-                refunded_user_id, queued_at = refund_row
-                refund_daily_analysis_quota(refunded_user_id, now=queued_at)
+                refunded_user_id, quota_consumed_at, queued_at = refund_row
+                refund_daily_analysis_quota(refunded_user_id, now=quota_consumed_at or queued_at)
                 timed_out_count += 1
 
     # 2) 30초 이상 미발행(enqueued_at IS NULL) + 백오프 도달(next_retry_at <= now) → 재발행
@@ -270,12 +306,12 @@ def run_recover_stuck_jobs(
                         completed_at=current,
                         expires_at=current + timedelta(hours=24),
                     )
-                    .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+                    .returning(AnalysisJob.user_id, AnalysisJob.quota_consumed_at, AnalysisJob.queued_at)
                 ).first()
                 db.commit()
                 if refund_row is not None:
-                    refunded_user_id, queued_at = refund_row
-                    refund_daily_analysis_quota(refunded_user_id, now=queued_at)
+                    refunded_user_id, quota_consumed_at, queued_at = refund_row
+                    refund_daily_analysis_quota(refunded_user_id, now=quota_consumed_at or queued_at)
                     failed += 1
 
     return {"requeued": requeued, "failed": failed}

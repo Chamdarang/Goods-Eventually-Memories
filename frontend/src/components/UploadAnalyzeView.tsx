@@ -22,6 +22,7 @@ const ACTIVE_JOB_STORAGE_KEY = 'gem_active_analysis_job_id'
 const MAX_BATCH_FILES = 5
 
 interface UploadAnalyzeViewProps {
+  isActive: boolean
   quota: QuotaInfo | null
   onRefreshMe: () => Promise<void>
   onPendingCountChange: (count: number) => void
@@ -30,6 +31,7 @@ interface UploadAnalyzeViewProps {
 }
 
 export default function UploadAnalyzeView({
+  isActive,
   quota,
   onRefreshMe,
   onPendingCountChange,
@@ -94,12 +96,13 @@ export default function UploadAnalyzeView({
   }, [onPendingCountChange])
 
   useEffect(() => {
+    if (!isActive) return
     void loadPending()
     tagsApi
       .list()
       .then((res) => setExistingTags(res.items))
       .catch(() => {})
-  }, [])
+  }, [isActive, loadPending])
 
   // activeJobId 저장
   useEffect(() => {
@@ -323,9 +326,9 @@ export default function UploadAnalyzeView({
     }
   }
 
-  // 클립보드 붙여넣기(Ctrl+V) 업로드 지원
+  // 클립보드 붙여넣기(Ctrl+V) 업로드 지원 (등록 탭 활성 상태에서만 동작)
   useEffect(() => {
-    if (activeJobId) return
+    if (!isActive || activeJobId) return
     function handlePaste(e: ClipboardEvent) {
       const items = e.clipboardData?.items
       if (!items) return
@@ -344,7 +347,7 @@ export default function UploadAnalyzeView({
     }
     window.addEventListener('paste', handlePaste)
     return () => window.removeEventListener('paste', handlePaste)
-  }, [activeJobId, processSelectedFiles, onToast])
+  }, [isActive, activeJobId, processSelectedFiles, onToast])
 
   function handleFileSelect(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? [])

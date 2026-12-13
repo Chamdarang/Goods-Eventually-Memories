@@ -228,3 +228,13 @@
   - **계정 관리**: `PATCH /api/v1/auth/me`(닉네임), `POST /api/v1/auth/change-password`(기존 모든 Refresh Token 폐기 + 현재 세션 재발급), `DELETE /api/v1/auth/me`(비밀번호 확인 → 본인 `analysis_jobs` `EXPIRING` 선점 커밋 → S3 일괄 삭제 → DB 레코드 삭제; S3 실패 시 `503` 반환해 재시도·배치 정리 보장).
   - **중복 업로드 감지**: `analysis_jobs`/`goods_items`에 `image_sha256`을 저장하고, `POST /api/v1/analyses/check-duplicate`로 AI 호출·Rate Limit 차감 전 사전 경고(Soft Warning)를 제공한다.
   - **운영 관측성**: `ContextVar` 기반 JSON 구조화 로깅(`X-Request-Id` / `job_id`)을 적용하고, `/api/v1/health`에 미발행·고착·만료중 큐 지표를 포함한다.
+
+---
+
+## DEC-018. 탈퇴 상태 격리(`deleting_at`), 할당량 차감 시각 보존(`quota_consumed_at`), 과금 AI 호출 로그(`ai_call_logs`)
+- **날짜**: 2026-12-13
+- **상태**: 확정
+- **결정 내용**:
+  - **탈퇴 진행 격리 (`users.deleting_at`)**: 회원 탈퇴 요청 시 단일 트랜잭션에서 `deleting_at` 기록 + 모든 Refresh Token 폐기 + 미정리 작업 `EXPIRING` 선점을 커밋해 신규 요청/로그인을 즉시 차단한다. S3 일시 실패가 있어도 즉시 로그아웃(`204`)하고, `run_expire_unsaved_jobs` 배치가 남은 S3 정리 후 계정 레코드를 최종 삭제한다.
+  - **할당량 최초 차감 시각 보존 (`analysis_jobs.quota_consumed_at`)**: 최초 요청 및 수동 재시도 시점의 차감 시각을 `queued_at`과 분리 보존해, 자동 재시도·고착 복구가 자정을 넘기더라도 원래 차감일의 일일 할당량을 정확히 환급한다.
+  - **과금 AI 호출 로그 (`ai_call_logs`)**: 성공 호출뿐 아니라 응답 파싱 실패(`PARSE_FAILED`) 및 Fencing 폐기(`FENCED_OUT`) 호출의 토큰·추정 비용까지 누락 없이 기록하고, `/api/v1/analyses/stats`의 비용·토큰·모델별 통계에 반영한다.

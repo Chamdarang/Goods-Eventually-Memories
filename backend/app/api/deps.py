@@ -37,5 +37,11 @@ def get_current_user(
             code="UNAUTHORIZED",
             message="사용자를 찾을 수 없습니다.",
         )
+    if user.deleting_at is not None:
+        raise AppException(
+            status_code=401,
+            code="ACCOUNT_DELETING",
+            message="탈퇴 처리 중인 계정입니다.",
+        )
 
     return user

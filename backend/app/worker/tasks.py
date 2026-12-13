@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.logging_config import configure_logging, job_id_var
 from app.db.session import SessionLocal
-from app.models.analysis_job import AnalysisJob
+from app.models.analysis_job import AICallLog, AnalysisJob
 from app.models.enums import AnalysisJobStatus
 from app.services.ai_analyzer import AIAnalyzer, AIAnalyzerError, get_ai_analyzer
 from app.services.rate_limit import refund_daily_analysis_quota
@@ -81,6 +81,7 @@ def _run_analysis_job_impl(
                 attempt_no=AnalysisJob.attempt_no + 1,
             )
             .returning(
+                AnalysisJob.user_id,
                 AnalysisJob.attempt_no,
                 AnalysisJob.image_key,
                 AnalysisJob.image_mime_type,
@@ -92,7 +93,7 @@ def _run_analysis_job_impl(
     if claimed is None:
         return "skipped"
 
-    my_attempt, image_key, image_mime_type, current_retry_count = claimed
+    user_id, my_attempt, image_key, image_mime_type, current_retry_count = claimed
 
     # 2. 이미지 다운로드 및 AI 모델 호출
     try:
@@ -107,6 +108,23 @@ def _run_analysis_job_impl(
 
         result = ai_analyzer.analyze(image_bytes=image_bytes, mime_type=image_mime_type)
     except AIAnalyzerError as err:
+        # 파싱 실패 등 실제 AI 응답 과금이 발생한 오류도 ai_call_logs에 누락 없이 기록
+        if err.model_name and (err.input_tokens > 0 or err.output_tokens > 0 or err.estimated_cost_usd > 0):
+            with session_factory() as db:
+                db.add(
+                    AICallLog(
+                        user_id=user_id,
+                        analysis_job_id=job_id,
+                        attempt_no=my_attempt,
+                        model_name=err.model_name,
+                        status="PARSE_FAILED",
+                        input_tokens=err.input_tokens,
+                        output_tokens=err.output_tokens,
+                        estimated_cost_usd=err.estimated_cost_usd,
+                        latency_ms=err.latency_ms,
+                    )
+                )
+                db.commit()
         return _handle_analysis_failure(
             job_id=job_id,
             my_attempt=my_attempt,
@@ -154,6 +172,20 @@ def _run_analysis_job_impl(
                 error_message=None,
                 completed_at=completed_at,
                 expires_at=expires_at,
+            )
+        )
+        # Fencing으로 폐기된 좀비 호출도 과금 비용 관측을 위해 ai_call_logs에 기록
+        db.add(
+            AICallLog(
+                user_id=user_id,
+                analysis_job_id=job_id,
+                attempt_no=my_attempt,
+                model_name=result.model_name,
+                status="SUCCEEDED" if updated.rowcount == 1 else "FENCED_OUT",
+                input_tokens=result.input_tokens,
+                output_tokens=result.output_tokens,
+                estimated_cost_usd=result.estimated_cost_usd,
+                latency_ms=result.latency_ms,
             )
         )
         db.commit()
@@ -225,7 +257,7 @@ def _handle_analysis_failure(
 
         return "retry_scheduled"
 
-    # 영구 오류 또는 재시도 한도 초과 → FAILED 마감 + 원래 차감 날짜(queued_at) 기준 일일 할당량 1회 환급
+    # 영구 오류 또는 재시도 한도 초과 → FAILED 마감 + 최초 차감 날짜(quota_consumed_at) 기준 일일 할당량 1회 환급
     expires_at = now + timedelta(hours=24)
     with session_factory() as db:
         refund_row = db.execute(
@@ -242,13 +274,13 @@ def _handle_analysis_failure(
                 completed_at=now,
                 expires_at=expires_at,
             )
-            .returning(AnalysisJob.user_id, AnalysisJob.queued_at)
+            .returning(AnalysisJob.user_id, AnalysisJob.quota_consumed_at, AnalysisJob.queued_at)
         ).first()
         db.commit()
 
     if refund_row is not None:
-        refunded_user_id, queued_at = refund_row
-        refund_daily_analysis_quota(refunded_user_id, now=queued_at)
+        refunded_user_id, quota_consumed_at, queued_at = refund_row
+        refund_daily_analysis_quota(refunded_user_id, now=quota_consumed_at or queued_at)
         return "failed"
     return "fenced"
 

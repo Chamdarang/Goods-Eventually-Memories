@@ -25,8 +25,13 @@ export class ApiRequestError extends Error {
   }
 }
 
+interface RefreshResult {
+  token: string | null
+  unauthorized: boolean
+}
+
 let accessToken: string | null = null
-let refreshInFlight: Promise<string | null> | null = null
+let refreshInFlight: Promise<RefreshResult> | null = null
 
 export const UNAUTHORIZED_EVENT = 'gem:unauthorized'
 
@@ -67,29 +72,38 @@ async function parseError(res: Response): Promise<ApiRequestError> {
   return new ApiRequestError(res.status, code, message, retryAfterSeconds)
 }
 
-export async function refreshAccessToken(): Promise<string | null> {
+async function refreshAccessTokenDetailed(): Promise<RefreshResult> {
   if (refreshInFlight) return refreshInFlight
-  refreshInFlight = (async () => {
+  refreshInFlight = (async (): Promise<RefreshResult> => {
     try {
       const res = await fetch('/api/v1/auth/refresh', {
         method: 'POST',
         credentials: 'include',
       })
-      if (!res.ok) {
+      if (res.status === 401 || res.status === 403) {
         accessToken = null
-        return null
+        return { token: null, unauthorized: true }
+      }
+      if (!res.ok) {
+        // 5xx 등 일시적 서버 장애 시에는 강제 로그아웃하지 않음
+        return { token: null, unauthorized: false }
       }
       const data = (await res.json()) as TokenResponse
       accessToken = data.access_token
-      return accessToken
+      return { token: accessToken, unauthorized: false }
     } catch {
-      accessToken = null
-      return null
+      // 네트워크 일시 끊김 시에는 강제 로그아웃하지 않음
+      return { token: null, unauthorized: false }
     } finally {
       refreshInFlight = null
     }
   })()
   return refreshInFlight
+}
+
+export async function refreshAccessToken(): Promise<string | null> {
+  const result = await refreshAccessTokenDetailed()
+  return result.token
 }
 
 async function apiFetch<T>(
@@ -109,16 +123,16 @@ async function apiFetch<T>(
   })
 
   if (res.status === 401 && !skipAuthRetry) {
-    const refreshed = await refreshAccessToken()
-    if (refreshed) {
+    const refreshResult = await refreshAccessTokenDetailed()
+    if (refreshResult.token) {
       const retryHeaders = new Headers(rawHeaders)
-      retryHeaders.set('Authorization', `Bearer ${refreshed}`)
+      retryHeaders.set('Authorization', `Bearer ${refreshResult.token}`)
       res = await fetch(path, {
         ...rest,
         headers: retryHeaders,
         credentials: 'include',
       })
-    } else {
+    } else if (refreshResult.unauthorized) {
       window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT))
     }
   }

@@ -137,10 +137,26 @@ def _gemini_json_schema() -> dict[str, Any]:
 
 
 class AIAnalyzerError(Exception):
-    def __init__(self, code: str, message: str, retryable: bool) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        retryable: bool,
+        *,
+        model_name: str | None = None,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        estimated_cost_usd: Decimal = Decimal("0"),
+        latency_ms: int | None = None,
+    ) -> None:
         self.code = code
         self.message = message
         self.retryable = retryable
+        self.model_name = model_name
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.estimated_cost_usd = estimated_cost_usd
+        self.latency_ms = latency_ms
         super().__init__(message)
 
 
@@ -318,17 +334,30 @@ class OpenAIAnalyzer(AIAnalyzer):
         if not isinstance(content, str) or not content.strip():
             raise AIAnalyzerError("AI_UPSTREAM_ERROR", "AI 응답 본문이 비어 있습니다.", retryable=True)
 
-        output = _parse_structured_output(content)
         usage = body.get("usage") or {}
         input_tokens = int(usage.get("prompt_tokens") or 0)
         output_tokens = int(usage.get("completion_tokens") or 0)
+        cost_usd = estimate_cost_usd(self._model_name, input_tokens, output_tokens)
+        try:
+            output = _parse_structured_output(content)
+        except AIAnalyzerError as err:
+            raise AIAnalyzerError(
+                code=err.code,
+                message=err.message,
+                retryable=err.retryable,
+                model_name=self._model_name,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                estimated_cost_usd=cost_usd,
+                latency_ms=latency_ms,
+            ) from err
         return AIAnalyzerResult(
             output=output,
             model_name=self._model_name,
             prompt_version=PROMPT_VERSION,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            estimated_cost_usd=estimate_cost_usd(self._model_name, input_tokens, output_tokens),
+            estimated_cost_usd=cost_usd,
             latency_ms=latency_ms,
         )
 
@@ -428,17 +457,30 @@ class GeminiAnalyzer(AIAnalyzer):
         if not raw_text:
             raise AIAnalyzerError("AI_UPSTREAM_ERROR", "AI 응답 본문이 비어 있습니다.", retryable=True)
 
-        output = _parse_structured_output(raw_text)
         usage = body.get("usageMetadata") or {}
         input_tokens = int(usage.get("promptTokenCount") or 0)
         output_tokens = int(usage.get("candidatesTokenCount") or 0)
+        cost_usd = estimate_cost_usd(self._model_name, input_tokens, output_tokens)
+        try:
+            output = _parse_structured_output(raw_text)
+        except AIAnalyzerError as err:
+            raise AIAnalyzerError(
+                code=err.code,
+                message=err.message,
+                retryable=err.retryable,
+                model_name=self._model_name,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                estimated_cost_usd=cost_usd,
+                latency_ms=latency_ms,
+            ) from err
         return AIAnalyzerResult(
             output=output,
             model_name=self._model_name,
             prompt_version=PROMPT_VERSION,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            estimated_cost_usd=estimate_cost_usd(self._model_name, input_tokens, output_tokens),
+            estimated_cost_usd=cost_usd,
             latency_ms=latency_ms,
         )
 

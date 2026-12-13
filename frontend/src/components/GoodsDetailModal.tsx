@@ -68,9 +68,7 @@ export default function GoodsDetailModal({
   const [editTags, setEditTags] = useState<string[]>(detail.tags)
   const [editTagInput, setEditTagInput] = useState('')
 
-  // 다른 굿즈로 이동했을 때만 편집 폼 상태를 초기화 (이미지 URL 갱신 시에는 작성 중인 내용 보존)
-  useEffect(() => {
-    setEditing(false)
+  function resetEditDraft() {
     setEditName(detail.name)
     setEditCategory(detail.category)
     setEditMemo(detail.memo ?? '')
@@ -79,6 +77,12 @@ export default function GoodsDetailModal({
     setEditFavorite(detail.is_favorite)
     setEditTags(detail.tags)
     setEditTagInput('')
+  }
+
+  // 다른 굿즈로 이동했을 때만 편집 폼 상태를 초기화 (이미지 URL 갱신 시에는 작성 중인 내용 보존)
+  useEffect(() => {
+    setEditing(false)
+    resetEditDraft()
   }, [detail.id])
 
   // 보기 모드에서 즐겨찾기 토글 시 편집 체크박스도 동기화
@@ -92,6 +96,7 @@ export default function GoodsDetailModal({
       if (e.key === 'Escape') {
         e.preventDefault()
         if (editing) {
+          resetEditDraft()
           setEditing(false)
         } else {
           onClose()
@@ -240,7 +245,14 @@ export default function GoodsDetailModal({
                 </div>
               )}
               <div className="row" style={{ marginTop: 18 }}>
-                <button type="button" className="btn btn-primary" onClick={() => setEditing(true)}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    resetEditDraft()
+                    setEditing(true)
+                  }}
+                >
                   수정
                 </button>
                 <button
@@ -368,7 +380,14 @@ export default function GoodsDetailModal({
                 <button type="submit" className="btn btn-primary" disabled={mutating}>
                   {mutating ? '저장 중...' : '저장'}
                 </button>
-                <button type="button" className="btn" onClick={() => setEditing(false)}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    resetEditDraft()
+                    setEditing(false)
+                  }}
+                >
                   취소
                 </button>
               </div>

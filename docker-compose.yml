@@ -90,7 +90,37 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
     volumes:
       - ./backend:/app
-    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=2", "--max-tasks-per-child=200"]
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "-Q", "analysis", "--loglevel=info", "--concurrency=2", "--max-tasks-per-child=200"]
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.worker.celery_app:celery_app inspect ping -d celery@$$HOSTNAME || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  worker-maintenance:
+    profiles: ["app"]
+    build:
+      context: ./backend
+    container_name: gem-worker-maintenance
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *default-logging
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-gem}:${POSTGRES_PASSWORD:-gem_dev_password}@postgres:5432/${POSTGRES_DB:-gem}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    volumes:
+      - ./backend:/app
+    command: ["celery", "-A", "app.worker.celery_app:celery_app", "worker", "-Q", "maintenance", "--loglevel=info", "--concurrency=1", "--max-tasks-per-child=200"]
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app:celery_app inspect ping -d celery@$$HOSTNAME || exit 1"]
       interval: 30s

@@ -237,3 +237,54 @@ def test_profile_update_change_password_and_delete_account(
         json={"username": "acct_user", "password": "newSecurePass456!"},
     )
     assert login_after.status_code == 401
+
+
+def test_delete_account_partial_storage_failure_blocks_access_and_completes_in_batch(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    from io import BytesIO
+    from PIL import Image
+    from sqlalchemy import select
+
+    from app.api.v1 import analyses as analyses_api
+    from app.models.user import User
+    from app.services.storage import FakeStorageClient, get_storage_client
+    from app.worker.maintenance import run_expire_unsaved_jobs
+    from tests.conftest import TestingSessionLocal
+
+    monkeypatch.setattr(analyses_api, "enqueue_analysis_task", lambda _jid: None)
+    access_token, _ = _signup_and_login(client, username="acct_partial")
+    headers = {"Authorization": f"Bearer {access_token}"}
+
+    buf = BytesIO()
+    Image.new("RGB", (80, 80), color=(90, 90, 200)).save(buf, format="WEBP")
+    up = client.post(
+        "/api/v1/analyses",
+        headers={**headers, "Idempotency-Key": "partial-1"},
+        files={"image": ("p.webp", buf.getvalue(), "image/webp")},
+    )
+    assert up.status_code == 202
+
+    storage = get_storage_client()
+    assert isinstance(storage, FakeStorageClient)
+    original_delete = storage.delete_object
+    monkeypatch.setattr(storage, "delete_object", lambda _k: (_ for _ in ()).throw(RuntimeError("S3 down")))
+
+    # S3 일시 실패 상황에서도 즉시 204 로그아웃 + deleting_at 마킹으로 재접근 차단
+    del_res = client.request("DELETE", "/api/v1/auth/me", headers=headers, json={"password": "securePass123!"})
+    assert del_res.status_code == 204
+    assert client.get("/api/v1/auth/me", headers=headers).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/auth/login",
+            json={"username": "acct_partial", "password": "securePass123!"},
+        ).status_code
+        == 401
+    )
+
+    # S3 복구 후 만료 배치가 남은 이미지 정리 및 계정 DB 레코드 최종 삭제 완료
+    monkeypatch.setattr(storage, "delete_object", original_delete)
+    run_expire_unsaved_jobs(session_factory=TestingSessionLocal, storage=storage)
+
+    with TestingSessionLocal() as db:
+        assert db.scalar(select(User).where(User.username == "acct_partial")) is None

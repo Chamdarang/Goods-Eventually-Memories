@@ -101,7 +101,7 @@ def login(
     check_login_rate_limit(client_ip=client_ip, username=payload.username)
 
     user = db.scalar(select(User).where(User.username == payload.username.strip()))
-    if user is None or not verify_password(payload.password, user.password_hash):
+    if user is None or user.deleting_at is not None or not verify_password(payload.password, user.password_hash):
         raise AppException(
             status_code=401,
             code="INVALID_CREDENTIALS",
@@ -161,6 +161,16 @@ def refresh_token(
             status_code=401,
             code="INVALID_REFRESH_TOKEN",
             message="유효하지 않거나 이미 사용된 리프레시 토큰입니다.",
+        )
+
+    active_user = db.scalar(select(User.id).where(User.id == consumed_user_id, User.deleting_at.is_(None)))
+    if active_user is None:
+        db.commit()
+        _clear_refresh_cookie(response)
+        raise AppException(
+            status_code=401,
+            code="ACCOUNT_DELETING",
+            message="탈퇴 처리 중인 계정입니다.",
         )
 
     new_access_token, expires_in = create_access_token(consumed_user_id)
@@ -314,7 +324,15 @@ def delete_account(
             message="비밀번호가 올바르지 않습니다.",
         )
 
-    # 1) DB에서 본인 소유 미정리 이미지들을 EXPIRING으로 선점·커밋 (Invariant 3 준수)
+    # 1) 탈퇴 진행 상태(deleting_at) 기록 + 모든 세션 폐기 + 미정리 이미지 EXPIRING 선점을 단일 트랜잭션 커밋
+    #    이후 다른 탭에서의 로그인·재발급·신규 업로드가 즉시 차단된다.
+    now = datetime.now(timezone.utc)
+    user.deleting_at = now
+    db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
     pending_rows = list(
         db.execute(
             select(AnalysisJob.id, AnalysisJob.image_key).where(
@@ -331,7 +349,7 @@ def delete_account(
             .where(AnalysisJob.id.in_(claimed_job_ids))
             .values(status=AnalysisJobStatus.EXPIRING.value, expires_at=None)
         )
-        db.commit()
+    db.commit()
 
     # 2) 커밋 완료 후 S3(또는 로컬 스토리지) 객체 삭제
     deleted_keys: set[str] = set()
@@ -357,49 +375,38 @@ def delete_account(
         )
         db.commit()
 
+    # 일부 S3 삭제가 실패했더라도 계정은 이미 deleting_at + 세션 폐기 상태이므로
+    # 즉시 로그아웃(204) 처리하고, 남은 S3 정리 및 DB 레코드 삭제는 만료 배치가 이어서 완료한다.
     if failed_keys:
-        # 일부 S3 삭제 실패 시 DB 행을 남겨 재시도/배치 정리가 가능하도록 보장
-        raise AppException(
-            status_code=503,
-            code="STORAGE_CLEANUP_FAILED",
-            message="이미지 정리 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
-        )
+        _clear_refresh_cookie(response)
+        response.status_code = status.HTTP_204_NO_CONTENT
+        return response
 
-    # 3) 최종 삭제 전 User 행 락을 재획득해 탈퇴 도중 끼어든 신규 업로드(미정리 S3 객체) 여부를 검증
+    # 3) 모든 스토리지 정리가 완료되었고 신규 미정리 작업이 없을 때만 DB 레코드 일괄 삭제
     locked_user = db.scalar(
         select(User)
         .where(User.id == current_user.id)
         .with_for_update()
         .execution_options(populate_existing=True)
     )
-    if locked_user is None:
-        _clear_refresh_cookie(response)
-        response.status_code = status.HTTP_204_NO_CONTENT
-        return response
-
-    remaining_uncleaned = db.scalar(
-        select(AnalysisJob.id)
-        .where(
-            AnalysisJob.user_id == locked_user.id,
-            AnalysisJob.status != AnalysisJobStatus.EXPIRED.value,
+    if locked_user is not None:
+        remaining_uncleaned = db.scalar(
+            select(AnalysisJob.id)
+            .where(
+                AnalysisJob.user_id == locked_user.id,
+                AnalysisJob.status != AnalysisJobStatus.EXPIRED.value,
+            )
+            .limit(1)
         )
-        .limit(1)
-    )
-    if remaining_uncleaned is not None:
-        db.rollback()
-        raise AppException(
-            status_code=409,
-            code="ACCOUNT_DELETION_CONFLICT",
-            message="탈퇴 처리 중 새로운 업로드가 감지되었습니다. 잠시 후 다시 시도해 주세요.",
-        )
-
-    # 모든 스토리지 정리가 완료되고 신규 미정리 작업이 없을 때만 DB 레코드 일괄 삭제
-    db.execute(delete(GoodsItem).where(GoodsItem.user_id == locked_user.id))
-    db.execute(delete(Tag).where(Tag.user_id == locked_user.id))
-    db.execute(delete(AnalysisJob).where(AnalysisJob.user_id == locked_user.id))
-    db.execute(delete(RefreshToken).where(RefreshToken.user_id == locked_user.id))
-    db.execute(delete(User).where(User.id == locked_user.id))
-    db.commit()
+        if remaining_uncleaned is None:
+            db.execute(delete(GoodsItem).where(GoodsItem.user_id == locked_user.id))
+            db.execute(delete(Tag).where(Tag.user_id == locked_user.id))
+            db.execute(delete(AnalysisJob).where(AnalysisJob.user_id == locked_user.id))
+            db.execute(delete(RefreshToken).where(RefreshToken.user_id == locked_user.id))
+            db.execute(delete(User).where(User.id == locked_user.id))
+            db.commit()
+        else:
+            db.rollback()
 
     _clear_refresh_cookie(response)
     response.status_code = status.HTTP_204_NO_CONTENT
