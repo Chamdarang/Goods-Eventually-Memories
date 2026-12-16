@@ -10,8 +10,10 @@ GEM 첫 버전(MVP)의 PostgreSQL 테이블 구조, 제약조건, 인덱스를 �
 erDiagram
     users ||--o{ refresh_tokens : holds
     users ||--o{ analysis_jobs : requests
+    users ||--o{ ai_call_logs : incurs
     users ||--o{ goods_items : owns
     users ||--o{ tags : defines
+    analysis_jobs ||--o{ ai_call_logs : records
     analysis_jobs ||--o| goods_items : produces
     goods_items ||--o{ goods_item_tags : has
     tags ||--o{ goods_item_tags : attached_to
@@ -28,6 +30,7 @@ erDiagram
 | `username` | `VARCHAR(50)` | UNIQUE, NOT NULL | 로그인 아이디 (이메일 미수집) |
 | `password_hash` | `VARCHAR(255)` | NOT NULL | 비밀번호 해시 (Argon2/bcrypt) |
 | `nickname` | `VARCHAR(50)` | NULL | 표시 이름 (선택) |
+| `deleting_at` | `TIMESTAMPTZ` | NULL | 회원 탈퇴 진행 시각 (기록 즉시 로그인·신규 요청 차단, S3 정리 완료 후 행 삭제) |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL | 가입 시각 |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL | 수정 시각 |
 
@@ -55,6 +58,7 @@ erDiagram
 | `image_key` | `VARCHAR(255)` | NOT NULL | S3 단일 경로 (`images/{user_id}/{job_id}.<ext>`) |
 | `image_mime_type` | `VARCHAR(50)` | NOT NULL | 예: `image/webp`, `image/jpeg` |
 | `image_size_bytes` | `INTEGER` | NOT NULL | 업로드된 리사이징 파일 크기 |
+| `image_sha256` | `VARCHAR(64)` | NULL | 업로드 이미지 SHA-256 해시 (굿즈 저장 시 `goods_items.image_sha256`로 승계) |
 | `result_json` | `JSONB` | NULL | AI 분석 원본 제안 JSON |
 | `retry_count` | `SMALLINT` | NOT NULL, DEFAULT 0 | 자동 재시도 횟수 (최대 2회) |
 | `attempt_no` | `INTEGER` | NOT NULL, DEFAULT 0 | 워커 실행 회차 번호 (Fencing Token, 늦은 결과 덮어쓰기 방지) |
@@ -67,6 +71,7 @@ erDiagram
 | `estimated_cost_usd` | `NUMERIC(10,6)` | NULL | 추정 호출 비용 USD (자동 재시도 포함 누적 합계) |
 | `latency_ms` | `INTEGER` | NULL | AI 호출 소요 시간(ms) |
 | `queued_at` | `TIMESTAMPTZ` | NOT NULL | 현재 `QUEUED` 상태 진입 시각 (생성·수동/자동 재시도 시 갱신, 10분 장기 대기 기준) |
+| `quota_consumed_at` | `TIMESTAMPTZ` | NULL | 일일 할당량 최초 차감 시각 (자정을 넘긴 재시도·복구 실패 시 원래 차감일 쿼터 환급용) |
 | `next_retry_at` | `TIMESTAMPTZ` | NULL | 자동 재시도 백오프 예정 시각 (`NULL`이거나 `<= NOW()`일 때만 재조정 배치 대상) |
 | `enqueued_at` | `TIMESTAMPTZ` | NULL | Celery 큐 발행 확인 시각 (`NULL`이면 미발행 재조정 배치 대상) |
 | `processing_started_at` | `TIMESTAMPTZ` | NULL | 워커 실행 시작 시각 (3분 초과 시 고착 복구 배치 대상) |
@@ -81,6 +86,25 @@ erDiagram
 - `INDEX (queued_at) WHERE status = 'QUEUED' AND enqueued_at IS NULL`: 1분 주기 미발행 큐 재조정 배치용 (Partial Index)
 - `INDEX (processing_started_at) WHERE status = 'PROCESSING'`: 1분 주기 고착 작업 복구 배치용 (Partial Index)
 - `INDEX (user_id, created_at DESC)`: 사용자별 분석 이력 최신순 조회용
+
+### ②-2 `ai_call_logs` (과금 AI 호출 로그)
+| 컬럼 | 타입 | 제약 | 설명 |
+|---|---|---|---|
+| `id` | `BIGSERIAL` | PK | 호출 로그 ID |
+| `user_id` | `UUID` | FK(`users.id`, `ON DELETE CASCADE`), NOT NULL | 요청 사용자 |
+| `analysis_job_id` | `UUID` | FK(`analysis_jobs.id`, `ON DELETE CASCADE`), NOT NULL | 대상 분석 작업 |
+| `attempt_no` | `INTEGER` | NOT NULL | 워커 실행 회차 번호 |
+| `model_name` | `VARCHAR(100)` | NOT NULL | 호출한 AI 모델명 |
+| `status` | `VARCHAR(20)` | NOT NULL | `SUCCEEDED`, `PARSE_FAILED`, `FENCED_OUT` |
+| `input_tokens` | `INTEGER` | NOT NULL, DEFAULT 0 | 입력 토큰 수 |
+| `output_tokens` | `INTEGER` | NOT NULL, DEFAULT 0 | 출력 토큰 수 |
+| `estimated_cost_usd` | `NUMERIC(10,6)` | NOT NULL, DEFAULT 0 | 추정 호출 비용 USD (토큰 + `web_search` 도구 비용 포함) |
+| `latency_ms` | `INTEGER` | NULL | 호출 소요 시간(ms) |
+| `created_at` | `TIMESTAMPTZ` | NOT NULL | 기록 시각 |
+
+**인덱스**:
+- `INDEX (user_id, created_at DESC)`: 사용자별 `/api/v1/analyses/stats` 비용·토큰·모델별 통계 집계용
+- `INDEX (analysis_job_id)`: 작업별 AI 호출 이력 조회용
 
 ### ③ `goods_items` (컬렉션 굿즈)
 | 컬럼 | 타입 | 제약 | 설명 |

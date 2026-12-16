@@ -11,12 +11,14 @@ flowchart LR
     User["브라우저 (React + TypeScript)"]
     Vite["Vite Dev Server (:5173)\n/api 프록시"]
     API["FastAPI API 서버 (:8000)"]
-    PG[("PostgreSQL 16\n(영속 데이터 + 인증 세션)")]
-    Redis[("Redis 7 (AOF)\nDB0: Rate Limit\nDB1: Celery Broker\nDB2: Result Backend")]
-    Worker["Celery Worker\n(비동기 AI 분석 실행)"]
-    Beat["Celery Beat\n(주기적 복구·만료 스케줄러)"]
+    PG[("PostgreSQL 16\n(영속 데이터 + 인증 세션 + AI 호출 로그)")]
+    Redis[("Redis 7 (AOF)\nDB0: Rate Limit / 월간 쿼터\nDB1: Celery Broker\nDB2: Result Backend")]
+    Worker["Celery Worker (analysis 큐)\n(비동기 AI 분석 실행)"]
+    Maint["Celery Worker (maintenance 큐)\n(복구·만료·탈퇴 정리 배치)"]
+    Beat["Celery Beat\n(주기적 스케줄러)"]
     Storage[("이미지 저장소\nLocalStorage / AWS S3")]
-    AI["멀티모달 AI API\n(OpenAI gpt-6-luna / Gemini)"]
+    Vision["Google Cloud Vision\n(WEB_DETECTION · 선택)"]
+    AI["멀티모달 AI API\n(OpenAI + web_search / Gemini)"]
 
     User -->|"1024px 리사이징 이미지\n+ JWT / HttpOnly 쿠키"| Vite
     Vite --> API
@@ -25,10 +27,14 @@ flowchart LR
     API <-->|"업로드 / 삭제 / Presigned URL"| Storage
 
     Beat -->|"1분·10분·1일 주기 태스크 예약"| Redis
-    Redis -->|"작업 소비"| Worker
+    Redis -->|"analysis 큐 소비"| Worker
+    Redis -->|"maintenance 큐 소비"| Maint
     Worker <--> PG
-    Worker <-->|"이미지 다운로드 / 삭제"| Storage
+    Worker <-->|"이미지 다운로드"| Storage
+    Worker -. "역이미지 힌트 (월 950건 캡)" .-> Vision
     Worker <-->|"Structured Output 요청"| AI
+    Maint <--> PG
+    Maint <-->|"만료·탈퇴 이미지 삭제"| Storage
 ```
 
 ---
@@ -39,8 +45,8 @@ GEM은 **PostgreSQL**과 **Redis**의 역할을 명확히 분리해, Redis가 �
 
 | 저장소 | 담당 데이터 | 장애 시 영향 |
 |---|---|---|
-| **PostgreSQL** | 사용자(`users`), 리프레시 토큰(`refresh_tokens`), 분석 작업(`analysis_jobs`), 굿즈(`goods_items`), 태그(`tags`, `goods_item_tags`) | 핵심 영속 저장소 (전체 서비스 중단) |
-| **Redis** | Rate Limit 카운터(로그인 분당 10회, 분석 분당 5/일 50회), Celery 작업 큐 브로커 | **AI 분석만 `503` 차단(Fail-Closed)**.<br>로그인(Fail-Open)·토큰 재발급·컬렉션 조회/수정/삭제는 **100% 정상 동작** |
+| **PostgreSQL** | 사용자(`users`), 리프레시 토큰(`refresh_tokens`), 분석 작업(`analysis_jobs`), 과금 AI 호출 로그(`ai_call_logs`), 굿즈(`goods_items`), 태그(`tags`, `goods_item_tags`) | 핵심 영속 저장소 (전체 서비스 중단) |
+| **Redis** | Rate Limit 카운터(로그인 분당 10회, 분석 분당 5/일 50회), 월간 검색 쿼터(Google Vision 950회, OpenAI `web_search` 200회), Celery 작업 큐 브로커 | **AI 분석·외부 검색 보강만 Fail-Closed 차단**.<br>로그인(Fail-Open)·토큰 재발급·컬렉션 조회/수정/삭제는 **100% 정상 동작** |
 | **Storage (Local / S3)** | 긴 변 1024px로 리사이징된 단일 이미지 (`images/{user_id}/{job_id}.<ext>`) | 저장·삭제는 DB 상태(`EXPIRING`)를 먼저 커밋해 정합성 보장 |
 
 ---
@@ -74,29 +80,34 @@ GEM은 **PostgreSQL**과 **Redis**의 역할을 명확히 분리해, Redis가 �
 | `core/config.py` | `.env` 환경변수 로딩 (`pydantic-settings`) |
 | `core/security.py` | Argon2 비밀번호 해싱, JWT Access/Refresh 생성·검증 |
 | `core/errors.py` | 공통 에러 포맷(`{"error": {"code", "message", "details"}}`) |
-| `models/` | SQLAlchemy 2.0 6개 테이블 모델 + `CHECK` 제약 + Partial Index 정의 |
-| `schemas/` | Pydantic 요청/응답 DTO + AI Structured Output 검증 및 `suggestion` 변환 |
-| `api/v1/auth.py` | 회원가입, 로그인, Refresh Rotation, 로그아웃, `/auth/me` |
-| `api/v1/analyses.py` | 분석 요청, 미저장 목록(`/pending`), 통계(`/stats`), 상세, 재시도, 취소(`DELETE`) |
-| `api/v1/goods.py` & `tags.py` | 굿즈 컬렉션 CRUD, 필터링, 사용 중 태그 목록 |
+| `models/` | SQLAlchemy 2.0 7개 테이블 모델(`ai_call_logs` 포함) + `CHECK` 제약 + Partial Index 정의 |
+| `schemas/` | Pydantic 요청/응답 DTO + AI Structured Output 검증(`suggested_place` 포함) 및 `suggestion` 변환 |
+| `api/v1/auth.py` | 회원가입, 로그인, Refresh Rotation, 로그아웃, 프로필/비밀번호 변경, 회원 탈퇴(`deleting_at` 격리) |
+| `api/v1/analyses.py` | 분석 요청, SHA-256 중복 체크(`/check-duplicate`), 미저장 목록(`/pending`), 통계(`/stats`), 상세, 재시도, 취소(`DELETE`) |
+| `api/v1/goods.py` & `tags.py` | 굿즈 컬렉션 CRUD, 사진 교체(`POST /goods/{id}/image`), 통합 검색·정렬·필터링, 사용 중 태그 목록 |
+| `api/v1/internal.py` & `health.py` | YUME(Spring Boot) 서버 간 내부 분석 API, DB·Redis·큐 적체 헬스체크 |
+| `services/analysis_service.py` | 분석 작업 생성·조회·취소 공통 서비스 로직 (일반/내부 API 공유) |
 | `services/image_validator.py` | 2MB·포맷·Pillow 실제 디코딩·2048px 서버 검증 |
 | `services/storage.py` | `StorageClient` 인터페이스 (`LocalStorageClient` / `S3StorageClient` / `FakeStorageClient`) |
-| `services/rate_limit.py` | Redis Lua 스크립트 기반 원자적 Rate Limit(로그인 Fail-Open / 분석 Fail-Closed) 및 환급 |
-| `services/ai_analyzer.py` | `AIAnalyzer` 인터페이스 (`OpenAIAnalyzer` / `GeminiAnalyzer` / `MockAIAnalyzer`) + 프롬프트 `v1` |
-| `worker/celery_app.py` | Celery 앱 설정 및 Beat 스케줄 4종 |
-| `worker/tasks.py` | 비동기 분석 실행 워커 (`attempt_no` Fencing, 지수 백오프 자동 재시도, 실패 시 일일 쿼터 환급) |
-| `worker/maintenance.py` | 24시간 만료 정리, 미발행 큐 재조정, 3분 고착 복구, 만료 Refresh Token 정리 배치 |
+| `services/rate_limit.py` | Redis Lua 스크립트 기반 원자적 Rate Limit(로그인 Fail-Open / 분석 Fail-Closed), 환급, 월간 Vision·`web_search` 하드 캡 |
+| `services/vision_web_search.py` | Google Cloud Vision `WEB_DETECTION` 역이미지 검색 보강 어댑터 (월 950건 캡, 오류 시 자동 폴백) |
+| `services/ai_analyzer.py` | `AIAnalyzer` 인터페이스 (`OpenAIAnalyzer` Chat/Responses `web_search`, `GeminiAnalyzer`, `MockAIAnalyzer`) + 프롬프트 `v2` |
+| `worker/celery_app.py` | Celery 앱 설정, `analysis`/`maintenance` 전용 큐 라우팅 및 Beat 스케줄 4종 |
+| `worker/tasks.py` | 비동기 분석 실행 워커 (`attempt_no` Fencing, 지수 백오프 자동 재시도, `ai_call_logs` 기록, 실패 시 일일 쿼터 환급) |
+| `worker/maintenance.py` | 24시간 만료·탈퇴 계정 S3 정리, 미발행 큐 재조정, 3분 고착 복구, 만료 Refresh Token 정리 배치 |
 
 ### Frontend (`frontend/src/`)
 | 경로 | 역할 |
 |---|---|
 | `api/client.ts` | `credentials: 'include'`, Bearer 첨부, `401` 시 단일 Promise Refresh 자동 재발급 |
-| `utils/imageResize.ts` | 브라우저 Canvas 기반 원본 비율 유지 긴 변 1024px WebP/JPEG 변환 |
+| `utils/imageResize.ts` | 브라우저 Canvas 기반 1024px 리사이징, 사용자 영역 크롭(`cropImageBlob`), SHA-256 해시 계산 |
 | `components/AuthView.tsx` | 아이디 로그인·회원가입 화면 |
-| `components/UploadAnalyzeView.tsx` | 드래그 앤 드롭·`Ctrl+V`·웹캠·파일 업로드, Polling, 미저장 복구/취소, 결과 수정·저장 |
+| `components/UploadAnalyzeView.tsx` | 다중 업로드·드래그 앤 드롭·`Ctrl+V`·웹캠·중복 경고, 등록 화면 유지 + 미저장 배너 폴링, 결과 수정·저장 |
+| `components/ImageCropModal.tsx` | 포인터(터치/마우스) 기반 영역 자르기 및 비율 프리셋(`자유`, `1:1`, `4:3`, `3:4`) 모달 |
+| `components/UploadQueuePreview.tsx` & `PendingJobsBanner.tsx` | 다중 업로드 대기열 프리뷰 및 진행 중·미저장 분석 작업 상단 배너 |
 | `components/CameraModal.tsx` | `getUserMedia` 실시간 웹캠 촬영 모달 |
-| `components/CollectionView.tsx` | 컬렉션 그리드, 종류·태그·이름 필터, 상세·수정·삭제 모달 |
-| `components/StatsView.tsx` | 분석 성공률·평균 응답시간·토큰·누적 비용 대시보드 |
+| `components/CollectionView.tsx` & `GoodsDetailModal.tsx` | 컬렉션 그리드, 통합 검색·정렬·필터, 상세·수정·사진 교체·삭제 모달 |
+| `components/StatsView.tsx` & `AccountModal.tsx` | 분석 비용·성공률·쿼터 통계 대시보드 및 닉네임·비밀번호·탈퇴 계정 관리 모달 |
 
 ---
 

@@ -79,7 +79,7 @@ Base Path: `/api/v1`
 | `POST` | `/analyses` | 리사이징 이미지 업로드 및 비동기 분석 요청 | `202 Accepted` |
 | `POST` | `/analyses/check-duplicate` | 업로드 전 이미지 SHA-256 해시로 기존 컬렉션 중복 여부 사전 확인 | `200 OK` |
 | `GET` | `/analyses/pending` | 미저장·만료 전인 내 최근 분석 작업 목록 조회 (재접속·타 기기 복구용) | `200 OK` |
-| `GET` | `/analyses/stats` | 내 분석 작업 성공률·평균 지연·토큰·추정 비용 통계 조회 | `200 OK` |
+| `GET` | `/analyses/stats` | 내 분석 작업 성공률·평균 지연·토큰·추정 비용·월간 검색 쿼터(`vision_monthly_quota`, `openai_web_search_monthly_quota`) 통계 조회 | `200 OK` |
 | `GET` | `/analyses/{job_id}` | 분석 상태 및 AI 제안 결과 조회 (Short Polling) | `200 OK` |
 | `POST` | `/analyses/{job_id}/retry` | `FAILED`(`retryable=true`) 상태 작업 재시도 | `202 Accepted` |
 | `DELETE` | `/analyses/{job_id}` | 미저장 분석 작업 취소·폐기 (`EXPIRING` 선점·커밋 후 S3 삭제) | `204 No Content` |
@@ -113,6 +113,7 @@ Base Path: `/api/v1`
     "category_candidates": ["KEYRING", "MAGNET"],
     "features": ["파란색·흰색", "아크릴", "모자를 쓴 고양이", "문구: OSAKA"],
     "tags": ["고양이", "아크릴", "파란색", "OSAKA"],
+    "acquired_place": "오사카",
     "needs_review": true,
     "review_reason": "고리나 뒷면 자석 부분이 사진에 보이지 않아 확인이 필요합니다."
   },
@@ -141,6 +142,7 @@ Base Path: `/api/v1`
 | `GET` | `/goods` | 내 굿즈 목록 조회 (종류·태그 필터, 페이징) | `200 OK` |
 | `GET` | `/goods/{goods_id}` | 굿즈 상세 조회 | `200 OK` |
 | `PATCH` | `/goods/{goods_id}` | 굿즈 정보 수정 | `200 OK` |
+| `POST` | `/goods/{goods_id}/image` | 저장된 굿즈 사진 교체 (신 이미지 업로드 + 구 이미지 `EXPIRING` 정리 레코드 커밋 후 S3 삭제) | `200 OK` |
 | `DELETE` | `/goods/{goods_id}` | 굿즈 삭제 (DB 삭제 + 연결 작업을 `EXPIRING` 전환 후 S3 삭제) | `204 No Content` |
 
 #### `POST /goods` 요청 예시
@@ -212,3 +214,15 @@ Base Path: `/api/v1`
   ]
 }
 ```
+
+---
+
+## 6. 헬스체크 및 내부 연동 (`/api/v1/health`, `/api/v1/internal`)
+
+| Method | Path | 설명 | 상태 코드 |
+|---|---|---|---|
+| `GET` | `/health` | 서비스 상태 및 DB·Redis 연결 여부, 큐 적체 지표(`unqueued_jobs`, `stuck_processing_jobs`, `expiring_jobs`) 조회 | `200 OK` / `503 Service Unavailable` |
+| `POST` | `/internal/analyses` | YUME(Spring Boot) 서버 간 비동기 굿즈 분석 요청 (`X-Internal-Api-Key` + `X-External-User-Id` 헤더 인증) | `202 Accepted` |
+| `GET` | `/internal/analyses/{job_id}` | YUME 내부 분석 결과 및 `yume_suggestion` 매핑 조회 | `200 OK` |
+
+> 내부 연동 API 상세 규격은 [yume-integration.md](./yume-integration.md)를 참고한다.

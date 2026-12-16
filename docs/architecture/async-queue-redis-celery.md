@@ -101,7 +101,7 @@ GEM에서 Redis 7 컨테이너(`gem-redis`)는 하나의 인스턴스 안에서 
 
 | Redis DB | 환경변수 | 용도 | 키 / 데이터 예시 |
 |---|---|---|---|
-| **DB 0** | `REDIS_URL` | Rate Limit 카운터 | `rate:analysis:minute:{user_id}` (TTL 60s)<br>`rate:analysis:daily:{user_id}:{YYYY-MM-DD}` (KST 자정 TTL)<br>`rate:login:ip:{ip}`, `rate:login:user:{username}` |
+| **DB 0** | `REDIS_URL` | Rate Limit & 월간 검색 쿼터 | `rate:analysis:minute:{user_id}` (TTL 60s)<br>`rate:analysis:daily:{user_id}:{YYYY-MM-DD}` (KST 자정 TTL)<br>`rate:login:ip:{ip}`, `rate:login:user:{username}`<br>`quota:google_vision:monthly:{YYYY-MM}` (미국 태평양 시간 월 TTL)<br>`quota:openai_web_search:monthly:{YYYY-MM}` (UTC 월 TTL) |
 | **DB 1** | `CELERY_BROKER_URL` | Celery 메시지 브로커 (작업 큐) | FastAPI·Beat가 넣은 작업 메시지가 리스트(List)로 쌓이고 Worker가 꺼냄 |
 | **DB 2** | `CELERY_RESULT_BACKEND` | Celery 태스크 결과 저장 | `gem.ping` 같은 테스트 태스크의 반환값 임시 보관 |
 
@@ -121,8 +121,10 @@ Celery는 Python 생태계의 분산 작업 큐 프레임워크로, GEM에서는
 
 1. **Producer (FastAPI `gem-backend`)**: `process_analysis_job.delay(job_id)`로 "이 작업 ID를 처리해줘"라는 JSON 메시지만 Redis(DB 1)에 넣습니다. (이미지 바이트 자체를 큐에 넣지 않고 가벼운 `job_id` UUID만 넣는 것이 핵심!)
 2. **Broker (Redis `gem-redis`)**: Producer가 넣은 메시지를 Worker가 가져갈 때까지 보관하는 우체통 역할.
-3. **Worker (`gem-worker`)**: Redis를 감시하다 메시지를 꺼내 `run_analysis_job(job_id)`를 실행하는 일꾼 프로세스.
-4. **Beat (`gem-beat`)**: 리눅스 `cron`처럼 정해진 주기마다 Redis에 정기 작업 메시지를 넣어주는 스케줄러. (Beat 자체는 작업을 실행하지 않고 큐에 넣기만 하며, 실제 실행은 `gem-worker`가 수행!)
+3. **Worker (`gem-worker` / `gem-worker-maintenance`)**: 역할을 두 개의 전용 큐로 분리해 실행합니다.
+   - `gem-worker` (`-Q analysis --concurrency=2`): AI 분석(`run_analysis_job`) 전담
+   - `gem-worker-maintenance` (`-Q maintenance --concurrency=1`): 복구·만료·토큰 정리 배치 전담 (AI 호출이 밀려도 유지보수 배치가 기아 상태에 빠지지 않도록 격리)
+4. **Beat (`gem-beat`)**: 리눅스 `cron`처럼 정해진 주기마다 Redis(`maintenance` 큐)에 정기 작업 메시지를 넣어주는 스케줄러. (Beat 자체는 작업을 실행하지 않고 큐에 넣기만 하며, 실제 실행은 `gem-worker-maintenance`가 수행!)
 
 ### `celery_app.py` 핵심 설정값의 의미
 | 설정 | 값 | 이유 |
@@ -130,7 +132,7 @@ Celery는 Python 생태계의 분산 작업 큐 프레임워크로, GEM에서는
 | `task_acks_late` | `True` | 워커가 작업을 **시작할 때**가 아니라 **끝냈을 때** 브로커에 완료(ACK) 응답. 작업 중 워커가 죽으면 메시지가 유실되지 않고 재전달됨 |
 | `task_reject_on_worker_lost` | `True` | 워커 프로세스가 OOM/강제 종료(SIGKILL)됐을 때 진행 중이던 메시지를 다시 큐로 돌려보냄 |
 | `worker_prefetch_multiplier` | `1` | 워커가 한 번에 1개 작업만 미리 가져오게 제한 (오래 걸리는 AI 작업이 한 워커에 몰려 뒤 작업이 막히는 현상 방지) |
-| `soft_time_limit` / `time_limit` | `45s` / `60s` | AI API가 응답 없이 무한 대기할 때 워커를 강제로 회수해 고착 방지 |
+| `soft_time_limit` / `time_limit` | `55s` / `70s` | Vision + LLM(`web_search`) 호출이 응답 없이 무한 대기할 때 워커를 강제로 회수해 고착 방지 (`stop_grace_period: 75s` 이내 종료) |
 | `timezone` | `Asia/Seoul` | 한국 시간 기준 스케줄·로그 일관성 유지 |
 
 ### Windows 로컬 vs Linux Docker에서의 Celery 차이
@@ -141,7 +143,7 @@ Celery는 Python 생태계의 분산 작업 큐 프레임워크로, GEM에서는
 
 ## 3. Docker Compose 네트워크 & 볼륨 구조 (`docker-compose.yml`)
 
-`docker compose --profile app up`을 실행하면 6개 컨테이너가 하나의 가상 네트워크(`gem_default`)에 묶입니다.
+`docker compose --profile app up`을 실행하면 7개 컨테이너(`postgres`, `redis`, `backend`, `worker`, `worker-maintenance`, `beat`, `frontend`)가 하나의 가상 네트워크(`gem_default`)에 묶입니다.
 
 - **컨테이너 간 통신(내부 DNS)**: 컨테이너끼리는 `localhost`가 아니라 **서비스 이름**으로 통신합니다.
   - `backend`, `worker`, `beat` → `postgres:5432`, `redis:6379`
