@@ -287,8 +287,8 @@ def _handle_analysis_failure(
 
 @celery_app.task(
     name="gem.process_analysis_job",
-    soft_time_limit=45,
-    time_limit=60,
+    soft_time_limit=55,
+    time_limit=70,
 )
 def process_analysis_job(job_id: str) -> str:
     return run_analysis_job(UUID(job_id))

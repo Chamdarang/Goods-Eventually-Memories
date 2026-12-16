@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.core.errors import AppException
 
 KST = ZoneInfo("Asia/Seoul")
+GCP_BILLING_TZ = ZoneInfo("America/Los_Angeles")
 
 _INCR_WITH_EXPIRE_LUA = """
 local current = redis.call("INCR", KEYS[1])
@@ -17,6 +18,23 @@ if current == 1 then
 end
 local ttl = redis.call("TTL", KEYS[1])
 return {current, ttl}
+"""
+
+_CONSUME_MONTHLY_QUOTA_LUA = """
+local key = KEYS[1]
+local limit = tonumber(ARGV[1])
+local ttl = tonumber(ARGV[2])
+
+local cur = tonumber(redis.call("GET", key) or "0")
+if cur >= limit then
+    return {0, cur}
+end
+
+local next_val = redis.call("INCR", key)
+if next_val == 1 then
+    redis.call("EXPIRE", key, ttl)
+end
+return {1, next_val}
 """
 
 _CONSUME_ANALYSIS_LIMIT_LUA = """
@@ -226,3 +244,152 @@ def get_daily_analysis_quota(user_id: UUID, now: datetime | None = None) -> dict
     finally:
         if client is not None:
             client.close()
+
+
+def _seconds_until_next_month(now_tz: datetime) -> int:
+    if now_tz.month == 12:
+        next_month = now_tz.replace(year=now_tz.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    else:
+        next_month = now_tz.replace(month=now_tz.month + 1, day=1, hour=0, minute=0, second=0, microsecond=0)
+    # 월말 경계 여유분(1일) 추가
+    return max(3600, int((next_month - now_tz).total_seconds()) + 86400)
+
+
+def _consume_monthly_quota(
+    key_prefix: str,
+    tz: ZoneInfo | timezone,
+    effective_limit: int,
+    now: datetime | None = None,
+) -> tuple[bool, int, int]:
+    if effective_limit <= 0:
+        return (False, 0, 0)
+
+    now_tz = now.astimezone(tz) if now is not None else datetime.now(tz)
+    month_key = f"{key_prefix}:{now_tz.strftime('%Y-%m')}"
+    ttl = _seconds_until_next_month(now_tz)
+
+    client: Redis | None = None
+    try:
+        client = get_redis_client()
+        allowed, count = client.eval(_CONSUME_MONTHLY_QUOTA_LUA, 1, month_key, effective_limit, ttl)
+        return (int(allowed) == 1, int(count), effective_limit)
+    except Exception:
+        # Redis 장애 시 과금 폭주를 막기 위해 Fail-Closed
+        return (False, -1, effective_limit)
+    finally:
+        if client is not None:
+            client.close()
+
+
+def _get_monthly_quota(
+    key_prefix: str,
+    tz: ZoneInfo | timezone,
+    *,
+    enabled: bool,
+    effective_limit: int,
+    now: datetime | None = None,
+) -> dict[str, int | str | bool] | None:
+    now_tz = now.astimezone(tz) if now is not None else datetime.now(tz)
+    month_str = now_tz.strftime("%Y-%m")
+    month_key = f"{key_prefix}:{month_str}"
+
+    client: Redis | None = None
+    try:
+        client = get_redis_client()
+        raw_used = client.get(month_key)
+        used = int(raw_used) if raw_used is not None else 0
+        return {
+            "enabled": enabled,
+            "month": month_str,
+            "monthly_limit": effective_limit,
+            "monthly_used": used,
+            "monthly_remaining": max(0, effective_limit - used),
+        }
+    except Exception:
+        return None
+    finally:
+        if client is not None:
+            client.close()
+
+
+def consume_vision_monthly_quota(
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> tuple[bool, int, int]:
+    """Google Cloud Vision 월간 무료 한도(America/Los_Angeles 월 기준) 원자적 차감."""
+    effective_limit = settings.google_vision_monthly_limit if limit is None else limit
+    return _consume_monthly_quota("quota:google_vision:monthly", GCP_BILLING_TZ, effective_limit, now)
+
+
+def get_vision_monthly_quota(
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, int | str | bool] | None:
+    """Google Cloud Vision 월간 무료 한도 사용량 조회. Redis 장애 시 None 폴백."""
+    effective_limit = settings.google_vision_monthly_limit if limit is None else limit
+    enabled = bool(
+        settings.google_vision_enabled
+        and settings.google_vision_api_key.strip()
+        and effective_limit > 0
+    )
+    return _get_monthly_quota(
+        "quota:google_vision:monthly",
+        GCP_BILLING_TZ,
+        enabled=enabled,
+        effective_limit=effective_limit,
+        now=now,
+    )
+
+
+def consume_openai_web_search_monthly_quota(
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> tuple[bool, int, int]:
+    """OpenAI Responses API web_search 월간 한도(UTC 월 기준) 원자적 차감."""
+    effective_limit = settings.openai_web_search_monthly_limit if limit is None else limit
+    return _consume_monthly_quota("quota:openai_web_search:monthly", timezone.utc, effective_limit, now)
+
+
+def record_extra_openai_web_search_calls(
+    extra_calls: int,
+    now: datetime | None = None,
+) -> None:
+    """1회 요청에서 web_search가 2회 이상 수행된 경우 초과분을 월간 카운터에 추가 반영한다."""
+    if extra_calls <= 0:
+        return
+    now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+    month_key = f"quota:openai_web_search:monthly:{now_utc.strftime('%Y-%m')}"
+    ttl = _seconds_until_next_month(now_utc)
+
+    client: Redis | None = None
+    try:
+        client = get_redis_client()
+        client.incrby(month_key, extra_calls)
+        if client.ttl(month_key) < 0:
+            client.expire(month_key, ttl)
+    except Exception:
+        return
+    finally:
+        if client is not None:
+            client.close()
+
+
+def get_openai_web_search_monthly_quota(
+    limit: int | None = None,
+    now: datetime | None = None,
+) -> dict[str, int | str | bool] | None:
+    """OpenAI Responses API web_search 월간 한도 사용량 조회. Redis 장애 시 None 폴백."""
+    effective_limit = settings.openai_web_search_monthly_limit if limit is None else limit
+    enabled = bool(
+        settings.ai_provider.strip().lower() == "openai"
+        and settings.openai_web_search_enabled
+        and settings.ai_api_key.strip()
+        and effective_limit > 0
+    )
+    return _get_monthly_quota(
+        "quota:openai_web_search:monthly",
+        timezone.utc,
+        enabled=enabled,
+        effective_limit=effective_limit,
+        now=now,
+    )

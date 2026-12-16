@@ -58,6 +58,7 @@ export interface AnalysisSuggestion {
   category_candidates: AICategory[]
   features: string[]
   tags: string[]
+  acquired_place?: string | null
   needs_review: boolean
   review_reason: string | null
 }
@@ -166,6 +167,14 @@ export interface ModelStatsItem {
   total_estimated_cost_usd: string
 }
 
+export interface MonthlyQuotaInfo {
+  enabled: boolean
+  month: string
+  monthly_limit: number
+  monthly_used: number
+  monthly_remaining: number
+}
+
 export interface AnalysisStats {
   total_jobs: number
   succeeded_count: number
@@ -177,4 +186,6 @@ export interface AnalysisStats {
   total_output_tokens: number
   total_estimated_cost_usd: string
   by_model: ModelStatsItem[]
+  vision_monthly_quota?: MonthlyQuotaInfo | null
+  openai_web_search_monthly_quota?: MonthlyQuotaInfo | null
 }

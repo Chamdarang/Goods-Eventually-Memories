@@ -169,7 +169,7 @@ export default function UploadAnalyzeView({
           setTags(res.suggestion.tags)
           setMemo('')
           setAcquiredDate('')
-          setAcquiredPlace('')
+          setAcquiredPlace(res.suggestion.acquired_place ?? '')
           setIsFavorite(false)
           setManualMode(false)
           void loadPending()

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.enums import AICategory
 
@@ -32,11 +32,22 @@ class AIAnalysisOutput(BaseModel):
     category: AICategory
     category_candidates: list[AICategory] = Field(default_factory=list, max_length=2)
     suggested_name: str = Field(min_length=1, max_length=50)
+    suggested_place: str | None = Field(default=None, max_length=200)
     features: AIFeatures = Field(default_factory=AIFeatures)
     suggested_tags: list[str] = Field(default_factory=list, max_length=5)
     confidence: Literal["HIGH", "MEDIUM", "LOW"]
     needs_review: bool
     review_reason: str | None = None
+
+    @field_validator("suggested_place", mode="before")
+    @classmethod
+    def normalize_suggested_place(cls, value: Any) -> str | None:
+        if value is None or not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        return cleaned[:200].rstrip()
 
     @model_validator(mode="after")
     def enforce_review_rules(self) -> "AIAnalysisOutput":
@@ -53,6 +64,7 @@ class AnalysisSuggestion(BaseModel):
     category_candidates: list[AICategory]
     features: list[str]
     tags: list[str]
+    acquired_place: str | None = None
     needs_review: bool
     review_reason: str | None = None
 
@@ -79,12 +91,19 @@ def to_suggestion(result_json: dict[str, Any]) -> AnalysisSuggestion:
             seen.add(cleaned.lower())
             tags.append(cleaned)
 
+    acquired_place = (
+        parsed.suggested_place.strip()[:200]
+        if parsed.suggested_place and parsed.suggested_place.strip()
+        else None
+    )
+
     return AnalysisSuggestion(
         name=parsed.suggested_name.strip(),
         category=parsed.category,
         category_candidates=parsed.category_candidates,
         features=[item for item in feature_items if item],
         tags=tags,
+        acquired_place=acquired_place,
         needs_review=parsed.needs_review,
         review_reason=parsed.review_reason,
     )
@@ -149,6 +168,14 @@ class ModelStatsItem(BaseModel):
     total_estimated_cost_usd: str
 
 
+class MonthlyQuotaResponse(BaseModel):
+    enabled: bool
+    month: str
+    monthly_limit: int
+    monthly_used: int
+    monthly_remaining: int
+
+
 class AnalysisStatsResponse(BaseModel):
     total_jobs: int
     succeeded_count: int
@@ -160,3 +187,5 @@ class AnalysisStatsResponse(BaseModel):
     total_output_tokens: int
     total_estimated_cost_usd: str
     by_model: list[ModelStatsItem]
+    vision_monthly_quota: MonthlyQuotaResponse | None = None
+    openai_web_search_monthly_quota: MonthlyQuotaResponse | None = None

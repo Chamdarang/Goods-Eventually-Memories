@@ -24,6 +24,7 @@ from app.schemas.analysis import (
     DuplicateCheckResponse,
     DuplicateGoodsInfo,
     ModelStatsItem,
+    MonthlyQuotaResponse,
     is_error_retryable,
 )
 from app.services.analysis_service import (
@@ -31,7 +32,12 @@ from app.services.analysis_service import (
     create_analysis_job,
     get_analysis_job_detail,
 )
-from app.services.rate_limit import consume_analysis_rate_limit, refund_analysis_rate_limit
+from app.services.rate_limit import (
+    consume_analysis_rate_limit,
+    get_openai_web_search_monthly_quota,
+    get_vision_monthly_quota,
+    refund_analysis_rate_limit,
+)
 from app.services.storage import StorageClient, get_storage_client
 from app.worker.tasks import enqueue_analysis_task
 
@@ -230,6 +236,17 @@ def get_analysis_stats(
         for m_name, m_cnt, m_lat, m_cost in model_rows
     ]
 
+    vision_quota_raw = get_vision_monthly_quota()
+    vision_monthly_quota = (
+        MonthlyQuotaResponse(**vision_quota_raw) if vision_quota_raw is not None else None
+    )
+    web_search_quota_raw = get_openai_web_search_monthly_quota()
+    openai_web_search_monthly_quota = (
+        MonthlyQuotaResponse(**web_search_quota_raw)
+        if web_search_quota_raw is not None
+        else None
+    )
+
     return AnalysisStatsResponse(
         total_jobs=total_jobs,
         succeeded_count=succeeded_count,
@@ -241,6 +258,8 @@ def get_analysis_stats(
         total_output_tokens=total_output_tokens,
         total_estimated_cost_usd=f"{total_cost:.6f}",
         by_model=by_model,
+        vision_monthly_quota=vision_monthly_quota,
+        openai_web_search_monthly_quota=openai_web_search_monthly_quota,
     )
 
 

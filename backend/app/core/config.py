@@ -51,6 +51,13 @@ class Settings(BaseSettings):
     ai_api_key: str = ""
     ai_model_name: str = "mock-multimodal-v1"
 
+    google_vision_enabled: bool = False
+    google_vision_api_key: str = ""
+    google_vision_monthly_limit: int = 950
+
+    openai_web_search_enabled: bool = False
+    openai_web_search_monthly_limit: int = 200
+
     internal_api_key: str = ""
 
     @property
@@ -78,6 +85,11 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 f"허용되지 않은 AI_PROVIDER 값입니다: {self.ai_provider!r}"
             )
+
+        if self.google_vision_monthly_limit < 0:
+            raise RuntimeError("GOOGLE_VISION_MONTHLY_LIMIT는 0 이상이어야 합니다.")
+        if self.openai_web_search_monthly_limit < 0:
+            raise RuntimeError("OPENAI_WEB_SEARCH_MONTHLY_LIMIT는 0 이상이어야 합니다.")
 
         if env == "production":
             if (

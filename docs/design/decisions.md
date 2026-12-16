@@ -238,3 +238,16 @@
   - **탈퇴 진행 격리 (`users.deleting_at`)**: 회원 탈퇴 요청 시 단일 트랜잭션에서 `deleting_at` 기록 + 모든 Refresh Token 폐기 + 미정리 작업 `EXPIRING` 선점을 커밋해 신규 요청/로그인을 즉시 차단한다. S3 일시 실패가 있어도 즉시 로그아웃(`204`)하고, `run_expire_unsaved_jobs` 배치가 남은 S3 정리 후 계정 레코드를 최종 삭제한다.
   - **할당량 최초 차감 시각 보존 (`analysis_jobs.quota_consumed_at`)**: 최초 요청 및 수동 재시도 시점의 차감 시각을 `queued_at`과 분리 보존해, 자동 재시도·고착 복구가 자정을 넘기더라도 원래 차감일의 일일 할당량을 정확히 환급한다.
   - **과금 AI 호출 로그 (`ai_call_logs`)**: 성공 호출뿐 아니라 응답 파싱 실패(`PARSE_FAILED`) 및 Fencing 폐기(`FENCED_OUT`) 호출의 토큰·추정 비용까지 누락 없이 기록하고, `/api/v1/analyses/stats`의 비용·토큰·모델별 통계에 반영한다.
+
+---
+
+## DEC-019. Google Cloud Vision `WEB_DETECTION` + OpenAI `web_search` 보강 및 월간 한도 하드 캡
+- **날짜**: 2026-12-16
+- **상태**: 확정
+- **결정 내용**:
+  - 희귀/현장 한정 굿즈(예: 시즈오카 반다이 하비센터 `BHCPDII MUSEUM` 디자이너 ID 키링, 순회전시 굿즈 등)의 식별률과 획득 장소(`suggested_place`) 자동 채움을 높이기 위해 두 단계 웹 보강을 선택적으로 지원한다.
+    1. **Google Cloud Vision API `WEB_DETECTION`**: REST `images:annotate`로 Base64 이미지를 전송해 역이미지 검색 단서를 LLM 참고 힌트로 주입한다. 무료 티어(월 1,000건, `America/Los_Angeles` 월 기준) 초과 방지를 위해 기본 상한 `GOOGLE_VISION_MONTHLY_LIMIT=950`(50건 안전 버퍼)으로 Redis 원자적 선차감·Fail-Closed를 적용한다.
+    2. **OpenAI Responses API `web_search`**: `OPENAI_WEB_SEARCH_ENABLED=true` 시 `/v1/responses` 엔드포인트에 `tools: [{"type": "web_search"}]`와 `text.format` `json_schema`를 결합해 사진 속 로고·문구 기반 실시간 웹 검색을 수행한다. 과금 폭주 방지를 위해 기본 월간 상한 `OPENAI_WEB_SEARCH_MONTHLY_LIMIT=200`(UTC 월 기준)으로 Redis 원자적 선차감·Fail-Closed를 적용하고, 한도 초과·Redis 장애·400 미지원 시 기존 `/v1/chat/completions`로 자동 폴백한다.
+  - **획득 장소 자동 제안**: `AIAnalysisOutput.suggested_place` → `AnalysisSuggestion.acquired_place`로 전달해 프론트 검토 폼의 획득 장소 입력란을 자동 채운다(장소 단서가 명확할 때만 제안, 미상 시 `null`).
+  - **프롬프트 인젝션 방어**: 외부 웹페이지 제목은 HTML 태그 제거·길이 제한 후 신뢰하지 않는 참고 데이터로 전달하며, 실제 사진과 교차 검증해 일치하는 단서만 채택하도록 시스템 프롬프트에 명시한다.
+  - 월간 사용량은 `GET /api/v1/analyses/stats`의 `vision_monthly_quota`, `openai_web_search_monthly_quota` 필드로 조회할 수 있다.
