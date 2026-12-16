@@ -299,6 +299,14 @@ export const goodsApi = {
       body: JSON.stringify(payload),
     })
   },
+  replaceImage(goodsId: string, file: Blob, filename: string) {
+    const form = new FormData()
+    form.append('image', file, filename)
+    return apiFetch<GoodsDetail>(`/api/v1/goods/${goodsId}/image`, {
+      method: 'POST',
+      body: form,
+    })
+  },
   remove(goodsId: string) {
     return apiFetch<void>(`/api/v1/goods/${goodsId}`, {
       method: 'DELETE',

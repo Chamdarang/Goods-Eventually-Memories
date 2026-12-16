@@ -13,7 +13,7 @@ from app.core.config import settings
 from app.models.enums import AICategory
 from app.schemas.analysis import AIAnalysisOutput, AIFeatures
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
 
 SYSTEM_PROMPT_V1 = """너는 키링, 마그넷, 뱃지, 오마모리 같은 실물 굿즈 사진을 분석해 컬렉션 등록 초안을 제안하는 도우미다.
 반드시 아래 원칙을 지켜 JSON으로만 응답하라.
@@ -29,15 +29,17 @@ SYSTEM_PROMPT_V1 = """너는 키링, 마그넷, 뱃지, 오마모리 같은 실�
    - OTHER: 굿즈는 맞지만 위 분류에 해당하지 않을 때
    - NEEDS_REVIEW: 고리나 자석 부분이 보이지 않아 키링/마그넷 등을 확정할 수 없거나, 사진이 흐리거나, 굿즈가 명확하지 않을 때
 
-2. 할루시네이션 금지:
-   - 사진에서 확실히 확인할 수 없는 공식 상품명, 캐릭터명, 브랜드, 지역명을 지어내지 마라.
-   - 확실하지 않으면 눈에 보이는 색상·재질·모양을 조합해 한국어로 자연스러운 suggested_name(50자 이내)을 제안하라.
+2. 캐릭터·IP·작품·장소 식별 및 이름 제안 규칙:
+   - 사진 속 캐릭터, 애니메이션/게임/만화 IP, 브랜드, 랜드마크, 신사·사찰(예: 피카츄, 헬로키티, 치이카와, 쿠로미, 포켓몬, 산리오, 지브리, 기요미즈데라, 도쿄타워 등)을 알아볼 수 있다면 절대 "노란 캐릭터", "고양이 인형"처럼 뭉뚱그려 쓰지 말고, 실제 고유명사를 한국어 표기로 suggested_name과 suggested_tags에 적극 반영하라.
+   - 예: 피카츄가 그려진 아크릴 키링 → suggested_name: "피카츄 아크릴 키링", suggested_tags: ["피카츄", "포켓몬", "아크릴"]
+   - 사진 속 텍스트(일본어·영어·한국어 간판/로고/신사명/지역명)도 적극 읽어 이름과 태그에 활용하라.
+   - 단, 정말로 식별할 수 없는 오리지널/무명 캐릭터이거나 흐려서 알 수 없는 경우에만 눈에 보이는 색상·재질·모양으로 자연스러운 suggested_name(50자 이내)을 제안하고, 존재하지 않는 한정판 정보나 근거 없는 브랜드는 지어내지 마라.
    - features.visible_text에는 사진에서 실제로 읽히는 글자만 넣어라.
 
 3. 확인 필요 규칙:
    - category가 NEEDS_REVIEW이거나 confidence가 LOW이면 반드시 needs_review를 true로 설정하고, review_reason에 사용자가 무엇을 확인하면 되는지 한국어 한 문장으로 적어라.
    - category_candidates에는 유력한 후보 0~2개를 넣어라.
-   - suggested_tags에는 필터링에 유용한 짧은 한국어/원문 키워드 0~5개를 넣어라.
+   - suggested_tags에는 필터링에 유용한 짧은 한국어/원문 키워드(캐릭터명, 작품명, 지역명, 재질 등) 0~5개를 넣어라.
 """
 
 USER_PROMPT_V1 = "이 굿즈 사진을 분석해서 지정된 JSON 스키마로 제안 결과를 반환해 주세요."

@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from collections.abc import Callable
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
@@ -22,6 +23,8 @@ from app.services.image_validator import validate_uploaded_image
 from app.services.rate_limit import consume_analysis_rate_limit, refund_analysis_rate_limit
 from app.services.storage import StorageClient
 from app.worker.tasks import enqueue_analysis_task
+
+logger = logging.getLogger(__name__)
 
 
 def build_image_url(storage: StorageClient, job: AnalysisJob) -> str | None:
@@ -84,6 +87,7 @@ def create_analysis_job(
     try:
         storage.upload_bytes(image_key, validated.data, validated.mime_type)
     except Exception:
+        logger.exception("Storage upload failed for key=%s", image_key)
         refund_analysis_rate_limit(user_id)
         raise AppException(
             status_code=503,

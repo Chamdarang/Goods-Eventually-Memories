@@ -441,3 +441,38 @@ def test_duplicate_image_sha256_detection(
     assert body["goods"]["id"] == created.json()["id"]
     assert body["goods"]["name"] == "중복감지 키링"
 
+
+def test_replace_goods_image_updates_storage_and_syncs_job_key(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    headers = _auth_header(client, "g_rep_img")
+    storage = get_storage_client()
+    assert isinstance(storage, FakeStorageClient)
+
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "rep-img-1")
+    created = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={"analysis_job_id": str(j1), "name": "사진교체 키링", "category": "KEYRING", "tags": []},
+    ).json()
+
+    with TestingSessionLocal() as db:
+        old_key = db.scalar(select(AnalysisJob.image_key).where(AnalysisJob.id == j1))
+        assert old_key is not None and storage.exists(old_key)
+
+    new_buf = BytesIO()
+    Image.new("RGB", (300, 300), color=(40, 180, 120)).save(new_buf, format="WEBP")
+    replaced = client.post(
+        f"/api/v1/goods/{created['id']}/image",
+        headers=headers,
+        files={"image": ("new.webp", new_buf.getvalue(), "image/webp")},
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["image_url"] != created["image_url"]
+
+    with TestingSessionLocal() as db:
+        synced_key = db.scalar(select(AnalysisJob.image_key).where(AnalysisJob.id == j1))
+        assert synced_key is not None and synced_key != old_key
+        assert storage.exists(synced_key)
+        assert not storage.exists(old_key)
+

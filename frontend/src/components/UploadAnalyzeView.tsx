@@ -11,10 +11,13 @@ import {
 } from '../types/api'
 import {
   computeBlobSha256,
+  cropImageBlob,
   resizeImageTo1024,
   transformImageBlob,
+  type CropRectNormalized,
 } from '../utils/imageResize'
 import CameraModal from './CameraModal'
+import ImageCropModal from './ImageCropModal'
 import PendingJobsBanner from './PendingJobsBanner'
 import UploadQueuePreview, { type QueuedImage } from './UploadQueuePreview'
 
@@ -46,6 +49,7 @@ export default function UploadAnalyzeView({
   const [resizing, setResizing] = useState(false)
   const [transforming, setTransforming] = useState(false)
   const transformingRef = useRef(false)
+  const [cropTargetId, setCropTargetId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [uploading, setUploading] = useState(false)
@@ -103,6 +107,29 @@ export default function UploadAnalyzeView({
       .then((res) => setExistingTags(res.items))
       .catch(() => {})
   }, [isActive, loadPending])
+
+  // 등록 화면(배너)에 분석 진행 중인 작업이 있으면 2초마다 자동 갱신 (일시 오류 시에도 재시도 유지)
+  const hasRunningPending = pendingItems.some(
+    (item) => item.status === 'QUEUED' || item.status === 'PROCESSING',
+  )
+  useEffect(() => {
+    if (!isActive || activeJobId || !hasRunningPending) return
+    let cancelled = false
+    let timer: number | undefined
+
+    const tick = async () => {
+      await loadPending()
+      if (!cancelled) {
+        timer = window.setTimeout(() => void tick(), 2000)
+      }
+    }
+
+    timer = window.setTimeout(() => void tick(), 2000)
+    return () => {
+      cancelled = true
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [isActive, activeJobId, hasRunningPending, loadPending])
 
   // activeJobId 저장
   useEffect(() => {
@@ -326,6 +353,59 @@ export default function UploadAnalyzeView({
     }
   }
 
+  async function handleCropQueuedImage(id: string, rect: CropRectNormalized) {
+    setCropTargetId(null)
+    if (transformingRef.current || uploading) return
+    const target = resizedQueueRef.current.find((item) => item.id === id)
+    if (!target) return
+    transformingRef.current = true
+    setTransforming(true)
+    setError(null)
+    try {
+      const updated = await cropImageBlob(
+        target.blob,
+        target.filename,
+        target.originalSizeBytes,
+        rect,
+      )
+      if (!mountedRef.current) {
+        URL.revokeObjectURL(updated.previewUrl)
+        return
+      }
+      let duplicateGoods: { id: string; name: string } | null = null
+      const sha256 = await computeBlobSha256(updated.blob)
+      if (sha256) {
+        try {
+          const dupRes = await analysesApi.checkDuplicate(sha256)
+          if (dupRes.exists && dupRes.goods) {
+            duplicateGoods = { id: dupRes.goods.id, name: dupRes.goods.name }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      setResizedQueue((prev) =>
+        prev.map((item) => {
+          if (item.id !== id) return item
+          URL.revokeObjectURL(item.previewUrl)
+          return {
+            ...updated,
+            id: item.id,
+            idempotencyKey: crypto.randomUUID(),
+            duplicateGoods,
+          }
+        }),
+      )
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '이미지 자르기에 실패했습니다.')
+    } finally {
+      transformingRef.current = false
+      if (mountedRef.current) {
+        setTransforming(false)
+      }
+    }
+  }
+
   // 클립보드 붙여넣기(Ctrl+V) 업로드 지원 (등록 탭 활성 상태에서만 동작)
   useEffect(() => {
     if (!isActive || activeJobId) return
@@ -415,12 +495,12 @@ export default function UploadAnalyzeView({
             : failedMessage,
         )
       } else if (firstCreatedJobId) {
-        formPopulatedForJob.current = null
-        setManualMode(false)
-        setActiveJobId(firstCreatedJobId)
-        if (succeededIds.size > 1) {
-          onToast(`${succeededIds.size}장의 AI 분석을 시작했습니다. 완료된 순서대로 저장할 수 있어요.`)
-        }
+        // 진행 중 화면에 묶어두지 않고 굿즈 등록 화면 유지 (상단 배너에서 완료 시 바로 확인)
+        onToast(
+          succeededIds.size > 1
+            ? `${succeededIds.size}장의 AI 분석을 시작했습니다. 완료되면 위 목록에서 확인해 주세요.`
+            : 'AI 분석을 시작했습니다. 완료되면 위 목록에서 확인하거나 바로 다음 사진을 올릴 수 있어요.',
+        )
       }
     } finally {
       setUploading(false)
@@ -620,6 +700,7 @@ export default function UploadAnalyzeView({
             onClearAll={clearQueuedImages}
             onRemoveItem={removeQueuedImage}
             onTransformItem={(id, opts) => void handleTransformQueuedImage(id, opts)}
+            onOpenCrop={(id) => setCropTargetId(id)}
             onRequestAnalysis={() => void handleRequestAnalysis()}
           />
         </div>
@@ -965,6 +1046,20 @@ export default function UploadAnalyzeView({
           onClose={() => setCameraOpen(false)}
         />
       )}
+
+      {cropTargetId && (() => {
+        const cropTarget = resizedQueue.find((item) => item.id === cropTargetId)
+        if (!cropTarget) return null
+        return (
+          <ImageCropModal
+            imageUrl={cropTarget.previewUrl}
+            imageWidth={cropTarget.width}
+            imageHeight={cropTarget.height}
+            onApply={(rect) => void handleCropQueuedImage(cropTarget.id, rect)}
+            onClose={() => setCropTargetId(null)}
+          />
+        )
+      })()}
     </div>
   )
 }

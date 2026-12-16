@@ -277,6 +277,21 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
     }
   }
 
+  async function handleReplaceImage(goodsId: string, blob: Blob, filename: string) {
+    setMutating(true)
+    setError(null)
+    try {
+      const updated = await goodsApi.replaceImage(goodsId, blob, filename)
+      setSelectedDetail(updated)
+      await fetchCollection()
+      onToast('굿즈 사진이 교체되었습니다.')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '사진 교체에 실패했습니다.')
+    } finally {
+      setMutating(false)
+    }
+  }
+
   async function handleDelete(detail: GoodsDetail) {
     if (!window.confirm(`"${detail.name}" 굿즈를 컬렉션에서 삭제할까요?`)) return
     setMutating(true)
@@ -538,6 +553,7 @@ export default function CollectionView({ refreshSignal, onGoUpload, onToast }: C
             setSelectedDetail(null)
           }}
           onUpdate={handleUpdate}
+          onReplaceImage={handleReplaceImage}
           onDelete={handleDelete}
           onImageError={handleImageLoadError}
         />

@@ -165,6 +165,69 @@ export async function transformImageBlob(
   }
 }
 
+export interface CropRectNormalized {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * 0~1 정규화 좌표 영역(rect)으로 이미지를 자른 뒤 긴 변 최대 1024px WebP/JPEG로 재인코딩한다.
+ */
+export async function cropImageBlob(
+  sourceBlob: Blob,
+  filename: string,
+  originalSizeBytes: number,
+  rect: CropRectNormalized,
+): Promise<ResizedImageResult> {
+  const img = await loadImageElement(sourceBlob)
+  const srcW = img.naturalWidth
+  const srcH = img.naturalHeight
+  if (!srcW || !srcH) {
+    throw new Error('이미지 크기를 확인할 수 없습니다.')
+  }
+
+  const sx = Math.max(0, Math.min(srcW - 1, Math.round(rect.x * srcW)))
+  const sy = Math.max(0, Math.min(srcH - 1, Math.round(rect.y * srcH)))
+  const sw = Math.max(1, Math.min(srcW - sx, Math.round(rect.width * srcW)))
+  const sh = Math.max(1, Math.min(srcH - sy, Math.round(rect.height * srcH)))
+
+  const scale = Math.min(1, MAX_EDGE / Math.max(sw, sh))
+  const targetW = Math.max(1, Math.round(sw * scale))
+  const targetH = Math.max(1, Math.round(sh * scale))
+
+  const canvas = document.createElement('canvas')
+  canvas.width = targetW
+  canvas.height = targetH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    throw new Error('브라우저 캔버스 초기화에 실패했습니다.')
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, targetW, targetH)
+
+  let blob = await canvasToBlob(canvas, 'image/webp', QUALITY)
+  let ext = 'webp'
+  if (!blob || blob.type !== 'image/webp') {
+    blob = await canvasToBlob(canvas, 'image/jpeg', QUALITY)
+    ext = 'jpg'
+  }
+  if (!blob) {
+    throw new Error('이미지 크롭에 실패했습니다.')
+  }
+
+  const baseName = filename.replace(/\.[^.]+$/, '') || 'goods'
+  return {
+    blob,
+    filename: `${baseName}.${ext}`,
+    previewUrl: URL.createObjectURL(blob),
+    width: targetW,
+    height: targetH,
+    originalSizeBytes,
+    resizedSizeBytes: blob.size,
+  }
+}
+
 /**
  * 업로드 전 중복 감지를 위해 Blob의 SHA-256 hex 해시를 계산한다.
  */

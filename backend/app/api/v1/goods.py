@@ -1,14 +1,17 @@
+import hashlib
+import logging
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, File, Query, Response, UploadFile, status
 from sqlalchemy import exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.errors import AppException
 from app.db.session import get_db
 from app.models.analysis_job import AnalysisJob
@@ -24,9 +27,11 @@ from app.schemas.goods import (
     PaginationMeta,
     is_valid_goods_category,
 )
+from app.services.image_validator import validate_uploaded_image
 from app.services.storage import StorageClient, get_storage_client
 from app.services.tags import normalize_single_tag, normalize_tags, sync_goods_item_tags
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/goods", tags=["goods"])
 
 
@@ -335,6 +340,149 @@ def update_goods(
     db.refresh(item)
     tags = _fetch_tags_map(db, [item.id]).get(item.id, [])
 
+    return GoodsDetailResponse(
+        id=item.id,
+        analysis_job_id=item.analysis_job_id,
+        name=item.name,
+        category=GoodsCategory(item.category),
+        image_url=storage.generate_presigned_get_url(item.image_key),
+        features=item.features,
+        tags=tags,
+        memo=item.memo,
+        acquired_date=item.acquired_date,
+        acquired_place=item.acquired_place,
+        is_favorite=item.is_favorite,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+@router.post("/{goods_id}/image", response_model=GoodsDetailResponse)
+def replace_goods_image(
+    goods_id: UUID,
+    image: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    storage: StorageClient = Depends(get_storage_client),
+) -> GoodsDetailResponse:
+    """저장된 굿즈의 대표 사진을 새 이미지로 교체하고 이전 스토리지 객체를 정리한다."""
+    exists_id = db.scalar(
+        select(GoodsItem.id).where(
+            GoodsItem.id == goods_id,
+            GoodsItem.user_id == current_user.id,
+        )
+    )
+    if exists_id is None:
+        raise AppException(
+            status_code=404,
+            code="GOODS_NOT_FOUND",
+            message="굿즈를 찾을 수 없습니다.",
+        )
+
+    raw_bytes = image.file.read(settings.max_image_size_bytes + 1)
+    validated = validate_uploaded_image(raw_bytes)
+    new_sha256 = hashlib.sha256(validated.data).hexdigest()
+    new_key = f"images/{current_user.id}/{uuid4()}.{validated.extension}"
+
+    # 외부 스토리지 업로드 I/O 동안 DB 읽기 트랜잭션 점유 해제
+    db.rollback()
+    try:
+        storage.upload_bytes(new_key, validated.data, validated.mime_type)
+    except Exception:
+        logger.exception("Goods image replace upload failed for key=%s", new_key)
+        raise AppException(
+            status_code=503,
+            code="STORAGE_UNAVAILABLE",
+            message="이미지 저장소에 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+        )
+
+    item = db.scalar(
+        select(GoodsItem)
+        .where(
+            GoodsItem.id == goods_id,
+            GoodsItem.user_id == current_user.id,
+        )
+        .with_for_update()
+    )
+    if item is None:
+        try:
+            storage.delete_object(new_key)
+        except Exception:
+            pass
+        raise AppException(
+            status_code=404,
+            code="GOODS_NOT_FOUND",
+            message="굿즈를 찾을 수 없습니다.",
+        )
+
+    old_key = item.image_key
+    item.image_key = new_key
+    item.image_sha256 = new_sha256
+    if item.analysis_job_id is not None:
+        # 추후 굿즈 삭제 시 새 이미지가 함께 정리되도록 연결 analysis_job의 image_key도 동기화
+        db.execute(
+            update(AnalysisJob)
+            .where(
+                AnalysisJob.id == item.analysis_job_id,
+                AnalysisJob.user_id == current_user.id,
+            )
+            .values(
+                image_key=new_key,
+                image_mime_type=validated.mime_type,
+                image_size_bytes=validated.size_bytes,
+                image_sha256=new_sha256,
+            )
+        )
+
+    # 이전 이미지(old_key)는 삭제 실패/중단 시에도 만료 배치가 회수할 수 있도록 EXPIRING 레코드로 함께 기록
+    cleanup_job_id: UUID | None = None
+    if old_key and old_key != new_key:
+        cleanup_job = AnalysisJob(
+            id=uuid4(),
+            user_id=current_user.id,
+            status=AnalysisJobStatus.EXPIRING.value,
+            image_key=old_key,
+            image_mime_type=validated.mime_type,
+            image_size_bytes=0,
+            error_code="CANCELLED_BY_USER",
+            queued_at=datetime.now(timezone.utc),
+        )
+        db.add(cleanup_job)
+        cleanup_job_id = cleanup_job.id
+
+    flushed = False
+    try:
+        db.flush()
+        flushed = True
+        db.commit()
+    except Exception:
+        db.rollback()
+        if not flushed:
+            try:
+                storage.delete_object(new_key)
+            except Exception:
+                pass
+        raise
+
+    db.refresh(item)
+
+    if cleanup_job_id is not None and old_key:
+        try:
+            storage.delete_object(old_key)
+        except Exception as exc:
+            logger.warning("Old goods image cleanup failed for key=%s: %s", old_key, exc)
+        else:
+            db.execute(
+                update(AnalysisJob)
+                .where(
+                    AnalysisJob.id == cleanup_job_id,
+                    AnalysisJob.status == AnalysisJobStatus.EXPIRING.value,
+                )
+                .values(status=AnalysisJobStatus.EXPIRED.value)
+            )
+            db.commit()
+
+    tags = _fetch_tags_map(db, [item.id]).get(item.id, [])
     return GoodsDetailResponse(
         id=item.id,
         analysis_job_id=item.analysis_job_id,

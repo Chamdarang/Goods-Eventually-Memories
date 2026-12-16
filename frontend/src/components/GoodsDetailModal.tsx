@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import {
   CATEGORY_LABELS,
   GOODS_CATEGORIES,
@@ -6,6 +6,7 @@ import {
   type GoodsDetail,
   type TagItem,
 } from '../types/api'
+import { resizeImageTo1024 } from '../utils/imageResize'
 
 function formatDateKo(iso: string): string {
   const d = new Date(iso)
@@ -37,6 +38,7 @@ interface GoodsDetailModalProps {
   onToggleFavorite: (goodsId: string, nextValue: boolean) => Promise<void>
   onSelectTagFilter: (tagName: string) => void
   onUpdate: (goodsId: string, payload: GoodsEditPayload) => Promise<boolean>
+  onReplaceImage: (goodsId: string, blob: Blob, filename: string) => Promise<void>
   onDelete: (detail: GoodsDetail) => Promise<void>
   onImageError: () => void
 }
@@ -55,9 +57,12 @@ export default function GoodsDetailModal({
   onToggleFavorite,
   onSelectTagFilter,
   onUpdate,
+  onReplaceImage,
   onDelete,
   onImageError,
 }: GoodsDetailModalProps) {
+  const imageInputRef = useRef<HTMLInputElement>(null)
+  const [replacingImage, setReplacingImage] = useState(false)
   const [editing, setEditing] = useState(false)
   const [editName, setEditName] = useState(detail.name)
   const [editCategory, setEditCategory] = useState<GoodsCategory>(detail.category)
@@ -139,6 +144,20 @@ export default function GoodsDetailModal({
     if (ok) setEditing(false)
   }
 
+  async function handleImageFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setReplacingImage(true)
+    try {
+      const resized = await resizeImageTo1024(file)
+      URL.revokeObjectURL(resized.previewUrl)
+      await onReplaceImage(detail.id, resized.blob, resized.filename)
+    } finally {
+      setReplacingImage(false)
+    }
+  }
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
@@ -179,12 +198,30 @@ export default function GoodsDetailModal({
         </div>
 
         <div className="two-col">
-          <img
-            src={detail.image_url}
-            alt={detail.name}
-            style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
-            onError={onImageError}
-          />
+          <div>
+            <img
+              src={detail.image_url}
+              alt={detail.name}
+              style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)', display: 'block' }}
+              onError={onImageError}
+            />
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/webp,image/jpeg,image/png"
+              hidden
+              onChange={(e) => void handleImageFileChange(e)}
+            />
+            <button
+              type="button"
+              className="btn"
+              style={{ width: '100%', marginTop: 8, fontSize: '0.84rem' }}
+              disabled={mutating || replacingImage}
+              onClick={() => imageInputRef.current?.click()}
+            >
+              {replacingImage ? '사진 교체 중...' : '사진 교체'}
+            </button>
+          </div>
 
           {!editing ? (
             <div>

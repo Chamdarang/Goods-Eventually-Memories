@@ -9,6 +9,7 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     server: {
       port: 5173,
+      allowedHosts: ['.trycloudflare.com', '.ngrok-free.app', '.ngrok.io'],
       watch: {
         usePolling: true,
       },

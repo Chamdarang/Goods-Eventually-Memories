@@ -21,6 +21,7 @@ interface UploadQueuePreviewProps {
   onClearAll: () => void
   onRemoveItem: (id: string) => void
   onTransformItem: (id: string, options: { rotateDeg?: 90 | -90; squareCrop?: boolean }) => void
+  onOpenCrop: (id: string) => void
   onRequestAnalysis: () => void
 }
 
@@ -35,6 +36,7 @@ export default function UploadQueuePreview({
   onClearAll,
   onRemoveItem,
   onTransformItem,
+  onOpenCrop,
   onRequestAnalysis,
 }: UploadQueuePreviewProps) {
   if (queue.length === 0) return null
@@ -72,17 +74,15 @@ export default function UploadQueuePreview({
             >
               ↻ 90° 회전
             </button>
-            {item.width !== item.height && (
-              <button
-                type="button"
-                className="btn"
-                style={{ padding: '5px 10px', fontSize: '0.84rem' }}
-                disabled={uploading || transforming}
-                onClick={() => onTransformItem(item.id, { squareCrop: true })}
-              >
-                ⬜ 1:1 중앙 크롭
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn"
+              style={{ padding: '5px 10px', fontSize: '0.84rem' }}
+              disabled={uploading || transforming}
+              onClick={() => onOpenCrop(item.id)}
+            >
+              ✂️ 영역 자르기
+            </button>
           </div>
           <div className="row" style={{ marginTop: 12 }}>
             <button
@@ -154,6 +154,16 @@ export default function UploadQueuePreview({
               onClick={() => onTransformItem(item.id, { rotateDeg: 90 })}
             >
               ↻
+            </button>
+            <button
+              type="button"
+              className="batch-crop-btn"
+              disabled={uploading || transforming}
+              aria-label="영역 자르기"
+              title="영역 자르기"
+              onClick={() => onOpenCrop(item.id)}
+            >
+              ✂
             </button>
             <button
               type="button"
