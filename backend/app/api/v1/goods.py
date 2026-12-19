@@ -27,7 +27,7 @@ from app.schemas.goods import (
     PaginationMeta,
     is_valid_goods_category,
 )
-from app.services.image_validator import validate_uploaded_image
+from app.services.image_validator import crop_image_bytes, validate_uploaded_image
 from app.services.storage import StorageClient, get_storage_client
 from app.services.tags import normalize_single_tag, normalize_tags, sync_goods_item_tags
 
@@ -71,16 +71,95 @@ def create_goods(
     normalized_tags = normalize_tags(payload.tags)
     now = datetime.now(timezone.utc)
 
-    # 단일 DB 트랜잭션 내에서 AnalysisJob 행 잠금(FOR UPDATE)으로 중복 저장·만료 배치 경쟁 차단
-    job = db.scalar(
-        select(AnalysisJob)
-        .where(
-            AnalysisJob.id == payload.analysis_job_id,
-            AnalysisJob.user_id == current_user.id,
+    cropped_upload: tuple[str, str, int, str] | None = None
+    if payload.crop_rect is not None:
+        # S3/Pillow I/O를 DB 쓰기 잠금 밖에서 수행하기 위해 사전 조회 후 읽기 트랜잭션 종료
+        pre_job = db.scalar(
+            select(AnalysisJob).where(
+                AnalysisJob.id == payload.analysis_job_id,
+                AnalysisJob.user_id == current_user.id,
+            )
         )
-        .with_for_update()
-    )
+        if pre_job is None:
+            raise AppException(
+                status_code=404,
+                code="ANALYSIS_NOT_FOUND",
+                message="연결할 분석 작업을 찾을 수 없습니다.",
+            )
+        if pre_job.status == AnalysisJobStatus.SAVED.value:
+            raise AppException(
+                status_code=409,
+                code="ANALYSIS_ALREADY_SAVED",
+                message="이미 컬렉션에 저장된 분석 작업입니다.",
+            )
+        if pre_job.status in (AnalysisJobStatus.EXPIRING.value, AnalysisJobStatus.EXPIRED.value) or (
+            pre_job.expires_at is not None and pre_job.expires_at <= now
+        ):
+            raise AppException(
+                status_code=410,
+                code="ANALYSIS_EXPIRED",
+                message="만료된 분석 작업은 저장할 수 없습니다. 사진을 다시 촬영해 주세요.",
+            )
+        if pre_job.status not in (AnalysisJobStatus.SUCCEEDED.value, AnalysisJobStatus.FAILED.value):
+            raise AppException(
+                status_code=409,
+                code="ANALYSIS_NOT_READY",
+                message="아직 분석이 진행 중인 작업입니다. 완료 후 저장해 주세요.",
+            )
+        source_image_key = pre_job.image_key
+        db.rollback()
+
+        try:
+            raw_bytes = storage.download_bytes(source_image_key)
+        except Exception as exc:
+            raise AppException(
+                status_code=503,
+                code="STORAGE_UNAVAILABLE",
+                message="이미지 저장소에서 원본 이미지를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.",
+            ) from exc
+
+        cropped = crop_image_bytes(
+            raw_bytes,
+            x=payload.crop_rect.x,
+            y=payload.crop_rect.y,
+            width=payload.crop_rect.width,
+            height=payload.crop_rect.height,
+        )
+        new_key = f"images/{current_user.id}/{uuid4()}.{cropped.extension}"
+        new_sha256 = hashlib.sha256(cropped.data).hexdigest()
+        try:
+            storage.upload_bytes(new_key, cropped.data, cropped.mime_type)
+        except Exception as exc:
+            raise AppException(
+                status_code=503,
+                code="STORAGE_UNAVAILABLE",
+                message="크롭된 이미지를 저장하는 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+            ) from exc
+        cropped_upload = (new_key, cropped.mime_type, cropped.size_bytes, new_sha256)
+
+    def _compensate_new_crop() -> None:
+        if cropped_upload is not None:
+            try:
+                storage.delete_object(cropped_upload[0])
+            except Exception:
+                logger.warning("create_goods_crop_compensate_delete_failed key=%s", cropped_upload[0])
+
+    # 단일 DB 트랜잭션 내에서 AnalysisJob 행 잠금(FOR UPDATE)으로 중복 저장·만료 배치 경쟁 차단
+    try:
+        job = db.scalar(
+            select(AnalysisJob)
+            .where(
+                AnalysisJob.id == payload.analysis_job_id,
+                AnalysisJob.user_id == current_user.id,
+            )
+            .with_for_update()
+        )
+    except Exception:
+        db.rollback()
+        _compensate_new_crop()
+        raise
     if job is None:
+        _compensate_new_crop()
         raise AppException(
             status_code=404,
             code="ANALYSIS_NOT_FOUND",
@@ -88,6 +167,7 @@ def create_goods(
         )
 
     if job.status == AnalysisJobStatus.SAVED.value:
+        _compensate_new_crop()
         raise AppException(
             status_code=409,
             code="ANALYSIS_ALREADY_SAVED",
@@ -97,6 +177,7 @@ def create_goods(
     if job.status in (AnalysisJobStatus.EXPIRING.value, AnalysisJobStatus.EXPIRED.value) or (
         job.expires_at is not None and job.expires_at <= now
     ):
+        _compensate_new_crop()
         raise AppException(
             status_code=410,
             code="ANALYSIS_EXPIRED",
@@ -104,19 +185,49 @@ def create_goods(
         )
 
     if job.status not in (AnalysisJobStatus.SUCCEEDED.value, AnalysisJobStatus.FAILED.value):
+        _compensate_new_crop()
         raise AppException(
             status_code=409,
             code="ANALYSIS_NOT_READY",
             message="아직 분석이 진행 중인 작업입니다. 완료 후 저장해 주세요.",
         )
 
+    old_image_key: str | None = None
+    cleanup_job_id: UUID | None = None
+    final_image_key = job.image_key
+    final_image_sha256 = job.image_sha256
+    if cropped_upload is not None:
+        new_key, new_mime, new_size, new_sha256 = cropped_upload
+        old_image_key = job.image_key
+        old_mime = job.image_mime_type
+        old_size = job.image_size_bytes
+        final_image_key = new_key
+        final_image_sha256 = new_sha256
+        job.image_key = new_key
+        job.image_mime_type = new_mime
+        job.image_size_bytes = new_size
+        job.image_sha256 = new_sha256
+
+        cleanup_job_id = uuid4()
+        cleanup_job = AnalysisJob(
+            id=cleanup_job_id,
+            user_id=current_user.id,
+            status=AnalysisJobStatus.EXPIRING.value,
+            image_key=old_image_key,
+            image_mime_type=old_mime,
+            image_size_bytes=old_size,
+            error_code="IMAGE_CLEANUP",
+            expires_at=now,
+        )
+        db.add(cleanup_job)
+
     item = GoodsItem(
         user_id=current_user.id,
         analysis_job_id=job.id,
         name=payload.name,
         category=category.value,
-        image_key=job.image_key,
-        image_sha256=job.image_sha256,
+        image_key=final_image_key,
+        image_sha256=final_image_sha256,
         features=payload.features,
         memo=payload.memo,
         acquired_date=payload.acquired_date,
@@ -124,22 +235,46 @@ def create_goods(
         is_favorite=payload.is_favorite,
     )
     db.add(item)
+    flushed = False
     try:
         db.flush()
+        sync_goods_item_tags(db, current_user.id, item.id, normalized_tags)
+        job.status = AnalysisJobStatus.SAVED.value
+        job.expires_at = None
+        flushed = True
+        db.commit()
     except IntegrityError:
         db.rollback()
+        _compensate_new_crop()
         raise AppException(
             status_code=409,
             code="ANALYSIS_ALREADY_SAVED",
             message="이미 컬렉션에 저장된 분석 작업입니다.",
         )
+    except Exception:
+        db.rollback()
+        if not flushed:
+            _compensate_new_crop()
+        raise
 
-    sync_goods_item_tags(db, current_user.id, item.id, normalized_tags)
-    job.status = AnalysisJobStatus.SAVED.value
-    job.expires_at = None
-
-    db.commit()
     db.refresh(item)
+
+    # 커밋 완료 후 구 원본 이미지 삭제 및 정리 레코드 EXPIRED 마감 (실패 시 만료 배치가 재시도)
+    if old_image_key and cleanup_job_id is not None:
+        try:
+            storage.delete_object(old_image_key)
+        except Exception:
+            logger.warning("create_goods_old_image_delete_failed key=%s", old_image_key)
+        else:
+            db.execute(
+                update(AnalysisJob)
+                .where(
+                    AnalysisJob.id == cleanup_job_id,
+                    AnalysisJob.status == AnalysisJobStatus.EXPIRING.value,
+                )
+                .values(status=AnalysisJobStatus.EXPIRED.value)
+            )
+            db.commit()
 
     return GoodsDetailResponse(
         id=item.id,
@@ -444,7 +579,7 @@ def replace_goods_image(
             image_key=old_key,
             image_mime_type=validated.mime_type,
             image_size_bytes=0,
-            error_code="CANCELLED_BY_USER",
+            error_code="IMAGE_CLEANUP",
             queued_at=datetime.now(timezone.utc),
         )
         db.add(cleanup_job)

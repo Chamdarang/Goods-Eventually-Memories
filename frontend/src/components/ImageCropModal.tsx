@@ -8,6 +8,7 @@ interface ImageCropModalProps {
   imageUrl: string
   imageWidth: number
   imageHeight: number
+  initialRect?: CropRectNormalized | null
   onApply: (rect: CropRectNormalized) => void
   onClose: () => void
 }
@@ -50,13 +51,14 @@ export default function ImageCropModal({
   imageUrl,
   imageWidth,
   imageHeight,
+  initialRect,
   onApply,
   onClose,
 }: ImageCropModalProps) {
   const stageRef = useRef<HTMLDivElement>(null)
   const [preset, setPreset] = useState<AspectPreset>('free')
   const [rect, setRect] = useState<CropRectNormalized>(() =>
-    makeCenteredRect(null, imageWidth, imageHeight),
+    initialRect ? { ...initialRect } : makeCenteredRect(null, imageWidth, imageHeight),
   )
 
   const dragRef = useRef<{
@@ -210,7 +212,7 @@ export default function ImageCropModal({
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel" style={{ maxWidth: 640 }} onClick={(e) => e.stopPropagation()}>
         <div className="row space-between" style={{ marginBottom: 12 }}>
-          <h3 style={{ margin: 0 }}>사진 영역 자르기</h3>
+          <h3 style={{ margin: 0 }}>사진 자르기</h3>
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             닫기
           </button>
@@ -230,7 +232,7 @@ export default function ImageCropModal({
         </div>
 
         <p className="muted" style={{ margin: '0 0 10px', fontSize: '0.84rem' }}>
-          박스를 끌어 이동하고, 네 모서리를 끌어 자를 범위를 조절하세요.
+          박스를 움직이거나 모서리를 끌어 범위를 조절하세요.
         </p>
 
         <div className="crop-stage-outer">

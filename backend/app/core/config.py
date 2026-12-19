@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
-    minute_analysis_limit: int = 5
+    minute_analysis_limit: int = 20
     daily_analysis_limit: int = 50
     login_rate_limit_per_minute: int = 10
 

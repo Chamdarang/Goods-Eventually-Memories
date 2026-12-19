@@ -33,6 +33,7 @@ class AIAnalysisOutput(BaseModel):
     category_candidates: list[AICategory] = Field(default_factory=list, max_length=2)
     suggested_name: str = Field(min_length=1, max_length=50)
     suggested_place: str | None = Field(default=None, max_length=200)
+    subject_bbox: list[int] | None = None
     features: AIFeatures = Field(default_factory=AIFeatures)
     suggested_tags: list[str] = Field(default_factory=list, max_length=5)
     confidence: Literal["HIGH", "MEDIUM", "LOW"]
@@ -49,6 +50,20 @@ class AIAnalysisOutput(BaseModel):
             return None
         return cleaned[:200].rstrip()
 
+    @field_validator("subject_bbox", mode="before")
+    @classmethod
+    def normalize_subject_bbox(cls, value: Any) -> list[int] | None:
+        if not isinstance(value, list) or len(value) != 4:
+            return None
+        try:
+            coords = [max(0, min(1000, int(round(float(v))))) for v in value]
+        except (TypeError, ValueError):
+            return None
+        x1, y1, x2, y2 = coords
+        if x2 - x1 < 80 or y2 - y1 < 80:
+            return None
+        return [x1, y1, x2, y2]
+
     @model_validator(mode="after")
     def enforce_review_rules(self) -> "AIAnalysisOutput":
         if self.category == AICategory.NEEDS_REVIEW or self.confidence == "LOW":
@@ -58,6 +73,13 @@ class AIAnalysisOutput(BaseModel):
         return self
 
 
+class SuggestedCropRect(BaseModel):
+    x: float = Field(ge=0.0, lt=1.0)
+    y: float = Field(ge=0.0, lt=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+
+
 class AnalysisSuggestion(BaseModel):
     name: str
     category: AICategory
@@ -65,6 +87,7 @@ class AnalysisSuggestion(BaseModel):
     features: list[str]
     tags: list[str]
     acquired_place: str | None = None
+    suggested_crop: SuggestedCropRect | None = None
     needs_review: bool
     review_reason: str | None = None
 
@@ -97,6 +120,28 @@ def to_suggestion(result_json: dict[str, Any]) -> AnalysisSuggestion:
         else None
     )
 
+    suggested_crop: SuggestedCropRect | None = None
+    if parsed.subject_bbox is not None:
+        x1, y1, x2, y2 = parsed.subject_bbox
+        raw_w = (x2 - x1) / 1000.0
+        raw_h = (y2 - y1) / 1000.0
+        pad_x = max(0.03, raw_w * 0.08)
+        pad_y = max(0.03, raw_h * 0.08)
+        left = max(0.0, x1 / 1000.0 - pad_x)
+        top = max(0.0, y1 / 1000.0 - pad_y)
+        right = min(1.0, x2 / 1000.0 + pad_x)
+        bottom = min(1.0, y2 / 1000.0 + pad_y)
+        crop_w = right - left
+        crop_h = bottom - top
+        # 이미 프레임의 92% 이상을 차지하고 있으면 크롭 제안 생략
+        if crop_w >= 0.12 and crop_h >= 0.12 and (crop_w * crop_h) < 0.92:
+            suggested_crop = SuggestedCropRect(
+                x=round(left, 4),
+                y=round(top, 4),
+                width=round(crop_w, 4),
+                height=round(crop_h, 4),
+            )
+
     return AnalysisSuggestion(
         name=parsed.suggested_name.strip(),
         category=parsed.category,
@@ -104,6 +149,7 @@ def to_suggestion(result_json: dict[str, Any]) -> AnalysisSuggestion:
         features=[item for item in feature_items if item],
         tags=tags,
         acquired_place=acquired_place,
+        suggested_crop=suggested_crop,
         needs_review=parsed.needs_review,
         review_reason=parsed.review_reason,
     )

@@ -13,11 +13,35 @@ export default function PendingJobsBanner({
 }: PendingJobsBannerProps) {
   if (items.length === 0) return null
 
+  const succeededItems = items.filter((item) => item.status === 'SUCCEEDED')
+  const runningCount = items.filter((item) => item.status === 'QUEUED' || item.status === 'PROCESSING').length
+
   return (
     <div className="card">
-      <div className="row space-between" style={{ marginBottom: 10 }}>
-        <strong>저장하지 않은 분석 작업 ({items.length}건)</strong>
-        <span className="muted">24시간 후 자동 정리됩니다</span>
+      <div className="row space-between" style={{ marginBottom: 10, gap: 8 }}>
+        <div>
+          <strong>확인 대기 중인 분석 ({items.length}건)</strong>
+          {runningCount > 0 && (
+            <span className="muted" style={{ marginLeft: 8, fontSize: '0.84rem' }}>
+              분석 중 {runningCount}건
+            </span>
+          )}
+        </div>
+        <div className="row">
+          {succeededItems.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '5px 12px', fontSize: '0.84rem' }}
+              onClick={() => onSelectJob(succeededItems[0].job_id)}
+            >
+              결과 확인 시작 ({succeededItems.length}건)
+            </button>
+          )}
+          <span className="muted" style={{ fontSize: '0.82rem' }}>
+            24시간 보관
+          </span>
+        </div>
       </div>
       <div className="row">
         {items.map((item) => (
@@ -45,10 +69,10 @@ export default function PendingJobsBanner({
               />
               <span>
                 {item.status === 'SUCCEEDED'
-                  ? '결과 확인하기'
+                  ? '확인하기'
                   : item.status === 'FAILED'
-                    ? '실패 · 확인하기'
-                    : '분석 진행 중'}
+                    ? '실패'
+                    : '분석 중'}
               </span>
             </button>
             <button

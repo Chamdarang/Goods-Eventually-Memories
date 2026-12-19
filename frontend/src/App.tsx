@@ -129,7 +129,7 @@ export default function App() {
     return (
       <main className="container">
         <p className="muted" style={{ textAlign: 'center', marginTop: 80 }}>
-          세션 확인 중...
+          불러오는 중...
         </p>
       </main>
     )
@@ -169,7 +169,7 @@ export default function App() {
               className={`btn ${tab === 'stats' ? 'btn-active' : ''}`}
               onClick={() => setTab('stats')}
             >
-              분석 통계
+              통계
             </button>
           </nav>
           <div className="user-meta">

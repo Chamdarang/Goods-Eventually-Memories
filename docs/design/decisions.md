@@ -251,3 +251,12 @@
   - **획득 장소 자동 제안**: `AIAnalysisOutput.suggested_place` → `AnalysisSuggestion.acquired_place`로 전달해 프론트 검토 폼의 획득 장소 입력란을 자동 채운다(장소 단서가 명확할 때만 제안, 미상 시 `null`).
   - **프롬프트 인젝션 방어**: 외부 웹페이지 제목은 HTML 태그 제거·길이 제한 후 신뢰하지 않는 참고 데이터로 전달하며, 실제 사진과 교차 검증해 일치하는 단서만 채택하도록 시스템 프롬프트에 명시한다.
   - 월간 사용량은 `GET /api/v1/analyses/stats`의 `vision_monthly_quota`, `openai_web_search_monthly_quota` 필드로 조회할 수 있다.
+
+---
+
+## DEC-020. AI `subject_bbox` 기반 자동 크롭 제안 및 연속 촬영 배치 모드(최대 20장)
+- **날짜**: 2026-12-19
+- **상태**: 확정
+- **결정 내용**:
+  - **AI `subject_bbox` 자동 크롭 제안**: 기존 멀티모달 AI 분석 응답에 `subject_bbox: [x1, y1, x2, y2]`(0~1000 정규화 좌표)를 함께 받아 `suggestion.suggested_crop`(사방 8% 여백, 면적 92% 미만 시 제안)으로 반환한다. 검토 화면에서 CSS 크롭 미리보기를 기본 제안하고, `POST /api/v1/goods`에 선택 필드 `crop_rect`를 전달하면 백엔드가 Pillow로 크롭·업로드 후 기존 원본을 `EXPIRING` 선점 커밋 → 삭제(`EXPIRED`) 경로로 정리한다.
+  - **연속 촬영 배치 모드(방식 A) & 20장 확대**: `CameraModal`을 연속 촬영 모드로 확장해 모달이 닫히지 않고 하단 썸네일 스트립에 쌓이며 흔들린 사진을 즉시 삭제한 뒤 대기열로 넘겨 한꺼번에 분석 요청할 수 있다. 이에 맞춰 배치 상한(`MAX_BATCH_FILES`)과 분당 분석 제한(`minute_analysis_limit`)을 `5` → `20`으로 확대하고, `/api/v1/analyses/pending` 조회 한도를 `30`건으로 늘렸다(일일 한도 `50`회는 유지).

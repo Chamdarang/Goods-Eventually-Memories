@@ -22,7 +22,7 @@ import PendingJobsBanner from './PendingJobsBanner'
 import UploadQueuePreview, { type QueuedImage } from './UploadQueuePreview'
 
 const ACTIVE_JOB_STORAGE_KEY = 'gem_active_analysis_job_id'
-const MAX_BATCH_FILES = 5
+const MAX_BATCH_FILES = 20
 
 interface UploadAnalyzeViewProps {
   isActive: boolean
@@ -74,6 +74,9 @@ export default function UploadAnalyzeView({
   const [acquiredDate, setAcquiredDate] = useState('')
   const [acquiredPlace, setAcquiredPlace] = useState('')
   const [isFavorite, setIsFavorite] = useState(false)
+  const [reviewCropRect, setReviewCropRect] = useState<CropRectNormalized | null>(null)
+  const [reviewCropModalOpen, setReviewCropModalOpen] = useState(false)
+  const [reviewImageDims, setReviewImageDims] = useState<{ width: number; height: number } | null>(null)
   const [saving, setSaving] = useState(false)
   const [retrying, setRetrying] = useState(false)
   const formPopulatedForJob = useRef<string | null>(null)
@@ -171,6 +174,9 @@ export default function UploadAnalyzeView({
           setAcquiredDate('')
           setAcquiredPlace(res.suggestion.acquired_place ?? '')
           setIsFavorite(false)
+          setReviewCropRect(res.suggestion.suggested_crop ?? null)
+          setReviewCropModalOpen(false)
+          setReviewImageDims(null)
           setManualMode(false)
           void loadPending()
         } else if (res.status === 'QUEUED' || res.status === 'PROCESSING') {
@@ -224,7 +230,7 @@ export default function UploadAnalyzeView({
       }
       const targets = files.slice(0, available)
       if (files.length > available) {
-        onToast(`분당 제한에 맞춰 최대 ${MAX_BATCH_FILES}장까지만 선택되었습니다.`)
+        onToast(`한 번에 최대 ${MAX_BATCH_FILES}장까지 선택할 수 있어요.`)
       }
 
       // 동시 드롭/붙여넣기 시 최대 5장 상한을 넘지 않도록 슬롯을 동기적으로 예약
@@ -498,8 +504,8 @@ export default function UploadAnalyzeView({
         // 진행 중 화면에 묶어두지 않고 굿즈 등록 화면 유지 (상단 배너에서 완료 시 바로 확인)
         onToast(
           succeededIds.size > 1
-            ? `${succeededIds.size}장의 AI 분석을 시작했습니다. 완료되면 위 목록에서 확인해 주세요.`
-            : 'AI 분석을 시작했습니다. 완료되면 위 목록에서 확인하거나 바로 다음 사진을 올릴 수 있어요.',
+            ? `${succeededIds.size}장 분석을 시작했어요.`
+            : '분석을 시작했어요. 완료되면 위 목록에서 확인할 수 있습니다.',
         )
       }
     } finally {
@@ -557,9 +563,13 @@ export default function UploadAnalyzeView({
         acquired_date: acquiredDate || null,
         acquired_place: acquiredPlace.trim() || null,
         is_favorite: isFavorite,
+        crop_rect: reviewCropRect,
       })
       formPopulatedForJob.current = null
       setManualMode(false)
+      setReviewCropRect(null)
+      setReviewCropModalOpen(false)
+      setReviewImageDims(null)
       const remaining = await loadPending()
       onSavedToCollection(!stayInUpload)
 
@@ -593,6 +603,9 @@ export default function UploadAnalyzeView({
     setActiveJobId(null)
     setDetail(null)
     setManualMode(false)
+    setReviewCropRect(null)
+    setReviewCropModalOpen(false)
+    setReviewImageDims(null)
     setError(null)
     formPopulatedForJob.current = null
   }
@@ -625,6 +638,9 @@ export default function UploadAnalyzeView({
           onSelectJob={(jobId) => {
             formPopulatedForJob.current = null
             setManualMode(false)
+            setReviewCropRect(null)
+            setReviewCropModalOpen(false)
+            setReviewImageDims(null)
             setActiveJobId(jobId)
           }}
           onDiscardJob={(jobId) => void handleDiscardJob(jobId)}
@@ -643,7 +659,7 @@ export default function UploadAnalyzeView({
             )}
           </div>
           <p className="muted" style={{ marginTop: 0 }}>
-            사진 1장으로 굿즈 1개를 분석합니다. 최대 {MAX_BATCH_FILES}장까지 한꺼번에 올려 백그라운드에서 병렬 분석할 수 있습니다.
+            굿즈 사진을 올리면 AI가 이름·종류·태그를 자동으로 정리해 드립니다. 한 번에 최대 {MAX_BATCH_FILES}장까지 등록할 수 있어요.
           </p>
 
           <input
@@ -665,16 +681,16 @@ export default function UploadAnalyzeView({
             onDrop={handleDrop}
           >
             <p style={{ margin: '0 0 12px', fontWeight: 600 }}>
-              여기에 굿즈 사진을 끌어다 놓거나, Ctrl+V로 붙여넣으세요
+              사진을 끌어다 놓거나 붙여넣으세요
             </p>
             <div className="row" style={{ justifyContent: 'center' }}>
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={resizing || uploading}
+                disabled={resizing || uploading || resizedQueue.length >= MAX_BATCH_FILES}
                 onClick={() => setCameraOpen(true)}
               >
-                카메라로 촬영
+                카메라 촬영
               </button>
               <button
                 type="button"
@@ -682,12 +698,12 @@ export default function UploadAnalyzeView({
                 disabled={resizing || uploading}
                 onClick={() => fileInputRef.current?.click()}
               >
-                사진 파일 선택
+                앨범에서 선택
               </button>
             </div>
           </div>
 
-          {resizing && <p className="muted">이미지 1024px 최적화 중...</p>}
+          {resizing && <p className="muted">사진 준비 중...</p>}
 
           <UploadQueuePreview
             queue={resizedQueue}
@@ -719,10 +735,10 @@ export default function UploadAnalyzeView({
             )}
             <div>
               <h2 style={{ marginTop: 0 }}>
-                {detail.status === 'QUEUED' ? '분석 대기 중...' : 'AI가 굿즈를 분석하고 있어요...'}
+                {detail.status === 'QUEUED' ? '분석을 준비하고 있어요...' : 'AI가 굿즈를 살펴보고 있어요...'}
               </h2>
               <p className="muted">
-                잠시만 기다려 주세요. 페이지를 새로고침하거나 나중에 다시 접속해도 결과를 이어서 확인할 수 있습니다.
+                다른 화면을 둘러보셔도 분석은 계속 진행됩니다.
               </p>
               <div className="row">
                 <button type="button" className="btn" onClick={resetToUpload}>
@@ -783,10 +799,10 @@ export default function UploadAnalyzeView({
                     setManualMode(true)
                   }}
                 >
-                  AI 없이 직접 입력해서 저장
+                  직접 입력하기
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => void handleDiscardJob(detail.job_id)}>
-                  작업 취소(삭제)
+                  삭제
                 </button>
               </div>
             </div>
@@ -813,7 +829,7 @@ export default function UploadAnalyzeView({
         <div className="card">
           <div className="row space-between" style={{ marginBottom: 14 }}>
             <h2 style={{ margin: 0, fontSize: '1.15rem' }}>
-              {manualMode ? '직접 입력해서 저장' : 'AI 분석 결과 확인 및 수정'}
+              {manualMode ? '직접 입력해서 저장' : '분석 결과 확인'}
             </h2>
             <div className="row">
               <button type="button" className="btn btn-ghost" onClick={resetToUpload}>
@@ -825,18 +841,92 @@ export default function UploadAnalyzeView({
                 style={{ color: 'var(--danger)' }}
                 onClick={() => void handleDiscardJob(detail.job_id)}
               >
-                분석 취소(삭제)
+                삭제
               </button>
             </div>
           </div>
 
           <div className="two-col">
             {detail.image_url && (
-              <img
-                src={detail.image_url}
-                alt="분석 대상 굿즈"
-                style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)' }}
-              />
+              <div>
+                {reviewCropRect && reviewImageDims ? (
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: '100%',
+                      aspectRatio: `${(reviewCropRect.width * reviewImageDims.width) / (reviewCropRect.height * reviewImageDims.height)}`,
+                      overflow: 'hidden',
+                      borderRadius: 12,
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <img
+                      src={detail.image_url}
+                      alt="분석 대상 굿즈 (크롭 미리보기)"
+                      style={{
+                        position: 'absolute',
+                        width: `${(1 / reviewCropRect.width) * 100}%`,
+                        height: `${(1 / reviewCropRect.height) * 100}%`,
+                        left: `${-(reviewCropRect.x / reviewCropRect.width) * 100}%`,
+                        top: `${-(reviewCropRect.y / reviewCropRect.height) * 100}%`,
+                        maxWidth: 'none',
+                        display: 'block',
+                      }}
+                    />
+                  </div>
+                ) : (
+                  <img
+                    src={detail.image_url}
+                    alt="분석 대상 굿즈"
+                    onLoad={(e) => {
+                      const el = e.currentTarget
+                      if (el.naturalWidth && el.naturalHeight) {
+                        setReviewImageDims({ width: el.naturalWidth, height: el.naturalHeight })
+                      }
+                    }}
+                    style={{ width: '100%', borderRadius: 12, border: '1px solid var(--border)', display: 'block' }}
+                  />
+                )}
+                {reviewCropRect && (
+                  <div className="alert alert-info" style={{ padding: '7px 10px', fontSize: '0.82rem', marginTop: 8, marginBottom: 8 }}>
+                    ✨ AI가 굿즈 중심으로 크롭을 제안했어요.
+                  </div>
+                )}
+                <div className="row" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ padding: '5px 10px', fontSize: '0.82rem' }}
+                    disabled={saving || !reviewImageDims}
+                    onClick={() => setReviewCropModalOpen(true)}
+                  >
+                    {reviewCropRect ? '✂️ 영역 조정' : '✂️ 영역 자르기'}
+                  </button>
+                  {reviewCropRect ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ padding: '5px 10px', fontSize: '0.82rem' }}
+                      disabled={saving}
+                      onClick={() => setReviewCropRect(null)}
+                    >
+                      ↩ 원본으로
+                    </button>
+                  ) : (
+                    detail.suggestion?.suggested_crop && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        style={{ padding: '5px 10px', fontSize: '0.82rem' }}
+                        disabled={saving}
+                        onClick={() => setReviewCropRect(detail.suggestion?.suggested_crop ?? null)}
+                      >
+                        ✨ AI 추천 크롭
+                      </button>
+                    )
+                  )}
+                </div>
+              </div>
             )}
 
             <form onSubmit={handleSaveGoods}>
@@ -879,7 +969,7 @@ export default function UploadAnalyzeView({
               </div>
 
               <div className="field">
-                <label htmlFor="goods-category">굿즈 종류 * (확정 필수)</label>
+                <label htmlFor="goods-category">종류 *</label>
                 <select
                   id="goods-category"
                   className="select"
@@ -1028,8 +1118,8 @@ export default function UploadAnalyzeView({
                   onClick={() => void saveGoods(true)}
                 >
                   {pendingItems.filter((p) => p.job_id !== detail.job_id).length > 0
-                    ? `저장 후 다음 분석 보기 (${pendingItems.filter((p) => p.job_id !== detail.job_id).length})`
-                    : '저장 후 계속 등록'}
+                    ? `저장하고 다음 보기 (${pendingItems.filter((p) => p.job_id !== detail.job_id).length})`
+                    : '저장하고 계속 등록'}
                 </button>
               </div>
             </form>
@@ -1039,9 +1129,10 @@ export default function UploadAnalyzeView({
 
       {cameraOpen && (
         <CameraModal
-          onCapture={(file) => {
+          maxCaptures={Math.max(1, MAX_BATCH_FILES - resizedQueue.length)}
+          onComplete={(files) => {
             setCameraOpen(false)
-            void processSelectedFiles([file])
+            void processSelectedFiles(files)
           }}
           onClose={() => setCameraOpen(false)}
         />
@@ -1060,6 +1151,20 @@ export default function UploadAnalyzeView({
           />
         )
       })()}
+
+      {reviewCropModalOpen && detail?.image_url && reviewImageDims && (
+        <ImageCropModal
+          imageUrl={detail.image_url}
+          imageWidth={reviewImageDims.width}
+          imageHeight={reviewImageDims.height}
+          initialRect={reviewCropRect}
+          onApply={(rect) => {
+            setReviewCropRect(rect)
+            setReviewCropModalOpen(false)
+          }}
+          onClose={() => setReviewCropModalOpen(false)}
+        />
+      )}
     </div>
   )
 }

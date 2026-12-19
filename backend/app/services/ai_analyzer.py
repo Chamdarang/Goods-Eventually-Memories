@@ -66,6 +66,10 @@ SYSTEM_PROMPT_V1 = """너는 키링, 마그넷, 뱃지, 오마모리 같은 실�
 
 6. 웹 검색 도구(web_search) 활용 규칙:
    - 웹 검색 도구를 사용할 수 있고, 사진에 브랜드·로고·영문/일문/한글 문구(예: "DESIGNER ID", "BANDAI SPIRITS", 신사명, 전시명 등)가 보이거나 특정 전시·박물관·콜라보 한정 굿즈로 추정된다면 반드시 웹 검색을 수행해 공식 굿즈명, 전시/행사명, 획득 장소(suggested_place)를 확인한 뒤 자연스러운 한국어로 반영하라.
+
+7. 굿즈 영역 좌표(subject_bbox) 제안 규칙:
+   - 사진 속에서 주인공 굿즈(키링 고리·체인·스트랩 등 부속 포함)가 차지하는 바운딩 박스를 0~1000 정규화 정수 좌표 `[x1, y1, x2, y2]` (`0 <= x1 < x2 <= 1000`, `0 <= y1 < y2 <= 1000`, 좌상단 `[0, 0]` ~ 우하단 `[1000, 1000]`)로 `subject_bbox`에 반환하라.
+   - 배경(책상·바닥·손·주변 잡동사니)은 제외하고 주인공 굿즈만 정확히 감싸되, 고리나 끝부분이 잘리지 않도록 여유 있게 감싸라. 굿즈를 특정할 수 없으면 `null`을 반환하라.
 """
 
 USER_PROMPT_V1 = "이 굿즈 사진을 분석해서 지정된 JSON 스키마로 제안 결과를 반환해 주세요."
@@ -118,6 +122,10 @@ def _strict_json_schema() -> dict[str, Any]:
             },
             "suggested_name": {"type": "string", "minLength": 1, "maxLength": 50},
             "suggested_place": {"type": ["string", "null"]},
+            "subject_bbox": {
+                "type": ["array", "null"],
+                "items": {"type": "integer"},
+            },
             "features": {
                 "type": "object",
                 "properties": {
@@ -139,6 +147,7 @@ def _strict_json_schema() -> dict[str, Any]:
             "category_candidates",
             "suggested_name",
             "suggested_place",
+            "subject_bbox",
             "features",
             "suggested_tags",
             "confidence",
@@ -160,6 +169,11 @@ def _gemini_json_schema() -> dict[str, Any]:
             },
             "suggested_name": {"type": "STRING"},
             "suggested_place": {"type": "STRING", "nullable": True},
+            "subject_bbox": {
+                "type": "ARRAY",
+                "items": {"type": "INTEGER"},
+                "nullable": True,
+            },
             "features": {
                 "type": "OBJECT",
                 "properties": {
@@ -180,6 +194,7 @@ def _gemini_json_schema() -> dict[str, Any]:
             "category_candidates",
             "suggested_name",
             "suggested_place",
+            "subject_bbox",
             "features",
             "suggested_tags",
             "confidence",
@@ -240,6 +255,7 @@ class MockAIAnalyzer(AIAnalyzer):
             category_candidates=[AICategory.KEYRING, AICategory.MAGNET],
             suggested_name="파란 모자를 쓴 고양이 아크릴 키링",
             suggested_place="오사카",
+            subject_bbox=[180, 140, 820, 860],
             features=AIFeatures(
                 colors=["파란색", "흰색"],
                 materials=["아크릴"],

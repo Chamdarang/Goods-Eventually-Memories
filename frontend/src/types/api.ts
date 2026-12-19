@@ -52,6 +52,13 @@ export interface TokenResponse {
   expires_in: number
 }
 
+export interface CropRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
 export interface AnalysisSuggestion {
   name: string
   category: AICategory
@@ -59,6 +66,7 @@ export interface AnalysisSuggestion {
   features: string[]
   tags: string[]
   acquired_place?: string | null
+  suggested_crop?: CropRect | null
   needs_review: boolean
   review_reason: string | null
 }

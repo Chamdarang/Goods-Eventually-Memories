@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from io import BytesIO
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from app.core.config import settings
 from app.core.errors import AppException
@@ -82,4 +82,54 @@ def validate_uploaded_image(data: bytes) -> ValidatedImage:
         size_bytes=size_bytes,
         width=width,
         height=height,
+    )
+
+
+def crop_image_bytes(
+    data: bytes,
+    *,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+) -> ValidatedImage:
+    """0~1 정규화 좌표로 이미지를 크롭하고 원본 포맷(WebP/JPEG/PNG)으로 재인코딩한다."""
+    try:
+        with Image.open(BytesIO(data)) as raw_img:
+            img_format = (raw_img.format or "WEBP").upper()
+            if img_format not in _ALLOWED_FORMATS:
+                img_format = "WEBP"
+            img = ImageOps.exif_transpose(raw_img)
+            src_w, src_h = img.size
+            sx = max(0, min(src_w - 1, int(round(x * src_w))))
+            sy = max(0, min(src_h - 1, int(round(y * src_h))))
+            sw = max(1, min(src_w - sx, int(round(width * src_w))))
+            sh = max(1, min(src_h - sy, int(round(height * src_h))))
+
+            cropped = img.crop((sx, sy, sx + sw, sy + sh))
+            if img_format == "JPEG" and cropped.mode not in ("RGB", "L"):
+                cropped = cropped.convert("RGB")
+
+            buf = BytesIO()
+            save_kwargs: dict[str, object] = {}
+            if img_format in ("WEBP", "JPEG"):
+                save_kwargs["quality"] = 85
+            cropped.save(buf, format=img_format, **save_kwargs)
+            out_bytes = buf.getvalue()
+            out_w, out_h = cropped.size
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise AppException(
+            status_code=400,
+            code="INVALID_IMAGE",
+            message="이미지 크롭 처리에 실패했습니다.",
+        ) from exc
+
+    mime_type, ext = _ALLOWED_FORMATS[img_format]
+    return ValidatedImage(
+        data=out_bytes,
+        mime_type=mime_type,
+        extension=ext,
+        size_bytes=len(out_bytes),
+        width=out_w,
+        height=out_h,
     )

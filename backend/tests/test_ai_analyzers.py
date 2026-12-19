@@ -25,6 +25,7 @@ SAMPLE_AI_JSON = {
     "category_candidates": ["KEYRING", "MAGNET"],
     "suggested_name": "파란 모자 고양이 아크릴 굿즈",
     "suggested_place": "오사카",
+    "subject_bbox": [200, 150, 800, 850],
     "features": {
         "colors": ["파란색", "흰색"],
         "materials": ["아크릴"],
@@ -55,6 +56,7 @@ def test_openai_analyzer_parses_structured_output_and_estimates_cost() -> None:
     assert res.model_name == "gpt-6-luna"
     assert res.output.category == AICategory.NEEDS_REVIEW
     assert res.output.suggested_place == "오사카"
+    assert res.output.subject_bbox == [200, 150, 800, 850]
     assert res.output.needs_review is True
     assert bool(res.output.review_reason)
     assert res.input_tokens == 1000

@@ -166,6 +166,7 @@ def test_rate_limit_minute_daily_kst_reset_and_redis_fail_closed(
     client: TestClient, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setattr(analyses_api, "enqueue_analysis_task", lambda _jid: None)
+    monkeypatch.setattr(settings, "minute_analysis_limit", 5)
     headers = _auth_header(client, "u_rl")
     img = _make_image_bytes()
 

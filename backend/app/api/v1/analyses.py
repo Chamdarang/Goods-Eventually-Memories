@@ -114,7 +114,7 @@ def list_pending_analyses(
             or_(AnalysisJob.expires_at.is_(None), AnalysisJob.expires_at > now),
         )
         .order_by(AnalysisJob.created_at.desc(), AnalysisJob.id.desc())
-        .limit(10)
+        .limit(30)
     ).all()
 
     return AnalysisPendingListResponse(
@@ -165,7 +165,10 @@ def get_analysis_stats(
             func.coalesce(func.sum(AnalysisJob.input_tokens), 0),
             func.coalesce(func.sum(AnalysisJob.output_tokens), 0),
             func.coalesce(func.sum(AnalysisJob.estimated_cost_usd), Decimal("0")),
-        ).where(AnalysisJob.user_id == current_user.id)
+        ).where(
+            AnalysisJob.user_id == current_user.id,
+            or_(AnalysisJob.error_code.is_(None), AnalysisJob.error_code != "IMAGE_CLEANUP"),
+        )
     ).one()
 
     total_jobs = int(row[0] or 0)

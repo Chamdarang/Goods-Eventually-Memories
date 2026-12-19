@@ -476,3 +476,45 @@ def test_replace_goods_image_updates_storage_and_syncs_job_key(
         assert storage.exists(synced_key)
         assert not storage.exists(old_key)
 
+
+def test_create_goods_with_crop_rect_crops_image_and_cleans_up_original(
+    client: TestClient, monkeypatch: MonkeyPatch
+) -> None:
+    headers = _auth_header(client, "g_crop_save")
+    storage = get_storage_client()
+    assert isinstance(storage, FakeStorageClient)
+
+    j1 = _create_succeeded_job(client, headers, monkeypatch, "crop-save-1")
+    detail = client.get(f"/api/v1/analyses/{j1}", headers=headers)
+    assert detail.status_code == 200
+    suggested_crop = detail.json()["suggestion"]["suggested_crop"]
+    assert suggested_crop is not None
+    assert 0.0 <= suggested_crop["x"] < 1.0
+    assert 0.12 <= suggested_crop["width"] <= 1.0
+
+    with TestingSessionLocal() as db:
+        old_key = db.scalar(select(AnalysisJob.image_key).where(AnalysisJob.id == j1))
+        assert old_key is not None and storage.exists(old_key)
+
+    created = client.post(
+        "/api/v1/goods",
+        headers=headers,
+        json={
+            "analysis_job_id": str(j1),
+            "name": "AI 자동크롭 키링",
+            "category": "KEYRING",
+            "tags": ["키링"],
+            "crop_rect": {"x": 0.2, "y": 0.2, "width": 0.5, "height": 0.5},
+        },
+    )
+    assert created.status_code == 201
+
+    with TestingSessionLocal() as db:
+        new_key = db.scalar(select(AnalysisJob.image_key).where(AnalysisJob.id == j1))
+        assert new_key is not None and new_key != old_key
+        assert storage.exists(new_key)
+        assert not storage.exists(old_key)
+        cropped_bytes = storage.download_bytes(new_key)
+        with Image.open(BytesIO(cropped_bytes)) as cropped_img:
+            assert cropped_img.size == (100, 100)
+

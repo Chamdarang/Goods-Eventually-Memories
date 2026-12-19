@@ -1,11 +1,24 @@
 from datetime import date, datetime
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.models.enums import GoodsCategory
 
 _VALID_GOODS_CATEGORIES = frozenset(c.value for c in GoodsCategory)
+
+
+class CropRectInput(BaseModel):
+    x: float = Field(ge=0.0, lt=1.0)
+    y: float = Field(ge=0.0, lt=1.0)
+    width: float = Field(gt=0.0, le=1.0)
+    height: float = Field(gt=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> "CropRectInput":
+        if self.x + self.width > 1.005 or self.y + self.height > 1.005:
+            raise ValueError("크롭 영역이 이미지 범위를 벗어났습니다.")
+        return self
 
 
 class GoodsCreateRequest(BaseModel):
@@ -18,6 +31,7 @@ class GoodsCreateRequest(BaseModel):
     acquired_date: date | None = None
     acquired_place: str | None = Field(default=None, max_length=200)
     is_favorite: bool = False
+    crop_rect: CropRectInput | None = None
 
     @field_validator("acquired_place")
     @classmethod

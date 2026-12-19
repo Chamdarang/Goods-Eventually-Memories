@@ -251,6 +251,7 @@ export const goodsApi = {
     acquired_date?: string | null
     acquired_place?: string | null
     is_favorite?: boolean
+    crop_rect?: { x: number; y: number; width: number; height: number } | null
   }) {
     return apiFetch<GoodsDetail>('/api/v1/goods', {
       method: 'POST',

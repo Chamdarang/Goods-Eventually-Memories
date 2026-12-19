@@ -52,18 +52,13 @@ export default function UploadQueuePreview({
         />
         <div>
           <p style={{ marginTop: 0 }}>
-            <strong>최적화 완료</strong>
+            <strong>등록 준비 완료</strong>
           </p>
           {item.duplicateGoods && (
             <div className="alert alert-warn" style={{ padding: '8px 12px', fontSize: '0.85rem' }}>
-              이미 컬렉션에 동일한 사진이 등록되어 있습니다: <strong>{item.duplicateGoods.name}</strong>
+              이미 컬렉션에 동일한 사진이 있습니다: <strong>{item.duplicateGoods.name}</strong>
             </div>
           )}
-          <p className="muted">
-            해상도: {item.width} × {item.height}px
-            <br />
-            용량: {formatKb(item.originalSizeBytes)} → <strong>{formatKb(item.resizedSizeBytes)}</strong>
-          </p>
           <div className="row" style={{ marginBottom: 12 }}>
             <button
               type="button"
@@ -72,7 +67,7 @@ export default function UploadQueuePreview({
               disabled={uploading || transforming}
               onClick={() => onTransformItem(item.id, { rotateDeg: 90 })}
             >
-              ↻ 90° 회전
+              ↻ 회전
             </button>
             <button
               type="button"
@@ -81,7 +76,7 @@ export default function UploadQueuePreview({
               disabled={uploading || transforming}
               onClick={() => onOpenCrop(item.id)}
             >
-              ✂️ 영역 자르기
+              ✂️ 자르기
             </button>
           </div>
           <div className="row" style={{ marginTop: 12 }}>
@@ -91,7 +86,7 @@ export default function UploadQueuePreview({
               disabled={uploading || transforming || resizing}
               onClick={onRequestAnalysis}
             >
-              {uploading ? '업로드 및 분석 요청 중...' : transforming ? '이미지 편집 중...' : 'AI 분석 요청하기'}
+              {uploading ? '요청 중...' : transforming ? '편집 중...' : '분석 시작'}
             </button>
             <button
               type="button"
@@ -119,7 +114,7 @@ export default function UploadQueuePreview({
     <div style={{ marginTop: 14 }}>
       <div className="row space-between" style={{ marginBottom: 10 }}>
         <strong>
-          업로드 대기 ({queue.length} / {maxBatchFiles}장)
+          선택한 사진 ({queue.length} / {maxBatchFiles})
         </strong>
         <div className="row">
           <button
@@ -195,10 +190,10 @@ export default function UploadQueuePreview({
           onClick={onRequestAnalysis}
         >
           {uploading && uploadProgress
-            ? `업로드 중 (${uploadProgress.done}/${uploadProgress.total})...`
+            ? `전송 중 (${uploadProgress.done}/${uploadProgress.total})...`
             : transforming
-              ? '이미지 편집 중...'
-              : `${queue.length}장 한꺼번에 AI 분석 요청`}
+              ? '편집 중...'
+              : `${queue.length}장 분석 시작`}
         </button>
       </div>
     </div>
