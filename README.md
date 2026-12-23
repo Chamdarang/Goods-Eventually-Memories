@@ -15,12 +15,13 @@
 ## 주요 기능
 
 - **촬영 · 다중 업로드 · 이미지 편집**
-  - 모바일 카메라 촬영 / 다중 파일 업로드 / 드래그 앤 드롭 지원
+  - 모바일 **연속 촬영 카메라 모달**(셔터 플래시 · 썸네일 즉시 삭제) / 다중 파일 업로드(최대 20장) / 드래그 앤 드롭 지원
   - 업로드 전 클라이언트 리사이징(긴 변 1024px) 및 **영역 자르기 크롭 모달**(자유·1:1·4:3·3:4 비율)
   - SHA-256 해시 기반 중복 업로드 사전 경고(AI 호출·할당량 차감 전 확인)
-  - 분석 요청 후에도 등록 화면에 머무르며 연속 업로드 가능(상단 배너에서 진행 중·미저장 작업 실시간 폴링)
+  - 분석 요청 후에도 등록 화면에 머무르며 연속 업로드 가능(상단 배너에서 진행 중·완료 작업 실시간 폴링 및 원클릭 연속 검토)
 - **비동기 멀티모달 AI 분석 파이프라인**
-  - **OpenAI / Gemini Structured Output** 기반 굿즈 분류(확정 8종 + `NEEDS_REVIEW`), 이름, 태그, 획득 장소(`suggested_place`) 제안
+  - **OpenAI / Gemini Structured Output** 기반 굿즈 분류(확정 8종 + `NEEDS_REVIEW`), 이름, 태그, 획득 장소(`suggested_place`), **굿즈 영역 좌표(`subject_bbox`) 자동 크롭 제안**
+  - 검토 화면에서 AI 추천 크롭 미리보기를 기본 제안하며, 그대로 저장 시 백엔드 Pillow 크롭 + 구 원본 `EXPIRING` 정리 적용(원본 복원·미세 조정 가능)
   - **Google Cloud Vision `WEB_DETECTION`**(역이미지 검색) + **OpenAI Responses API `web_search`** 선택적 보강으로 현장 한정·전시 굿즈 식별률 및 획득 장소 자동 채움 강화
   - **월간 한도 하드 캡**: Redis Lua 원자적 선차감·Fail-Closed로 Google Vision 무료 한도(기본 950건/월) 및 OpenAI `web_search` 상한(기본 200건/월) 초과 과금 원천 차단
 - **굿즈 컬렉션 관리 & 추억 기록**
@@ -197,7 +198,7 @@ GEM/
 │   │   ├── services/            # AI 어댑터, Google Vision, Rate Limit/Quota, Storage, 이미지 검증
 │   │   └── worker/              # Celery 앱, 분석 워커, 장애 복구·만료 배치
 │   ├── scripts/                 # 모델 비교 벤치마크 스크립트
-│   └── tests/                   # pytest 통합·단위 테스트 (48개)
+│   └── tests/                   # pytest 통합·단위 테스트 (49개)
 ├── frontend/
 │   └── src/
 │       ├── api/                 # API 클라이언트 및 토큰 자동 재발급
@@ -205,7 +206,7 @@ GEM/
 │       ├── types/               # TypeScript API 타입 정의
 │       └── utils/               # 클라이언트 리사이징·크롭·SHA-256 해시
 ├── docs/
-│   ├── design/                  # 기획서, 의사결정(DEC-001~019), 상태 머신, DB/API 스키마
+│   ├── design/                  # 기획서, 의사결정(DEC-001~020), 상태 머신, DB/API 스키마
 │   ├── architecture/            # 시스템 구조 및 비동기 큐·Redis·Celery 가이드
 │   └── phases/                  # Phase 0~5 단계별 구현 계획
 ├── infra/postgres/              # 테스트 DB 초기화 스크립트

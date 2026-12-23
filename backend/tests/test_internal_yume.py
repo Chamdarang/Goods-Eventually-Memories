@@ -83,10 +83,36 @@ def test_yume_internal_analysis_flow_mapping_isolation_and_cleanup(
         "kind": "SOUVENIR",
         "category": "키링",
         "item_name": "파란 모자를 쓴 고양이 아크릴 키링",
+        "received_place_name": "오사카",
+        "note_draft": "#고양이 #아크릴 #파란색 #osaka",
         "tags": ["고양이", "아크릴", "파란색", "osaka"],
+        "suggested_crop": {
+            "x": 0.1288,
+            "y": 0.0824,
+            "width": 0.7424,
+            "height": 0.8352,
+        },
         "needs_review": False,
         "review_reason": None,
     }
+
+    # 3-2) 내부 크롭 API로 YUME 저장용 크롭 이미지 바이트 수령 확인 (타 사용자는 404)
+    cropped_res = client.post(
+        f"/api/v1/internal/analyses/{job_id}/crop",
+        headers=yume_user_42,
+        json={"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5},
+    )
+    assert cropped_res.status_code == 200
+    assert cropped_res.headers["content-type"] == "image/webp"
+    with Image.open(BytesIO(cropped_res.content)) as cropped_img:
+        assert cropped_img.size == (120, 120)
+
+    other_crop = client.post(
+        f"/api/v1/internal/analyses/{job_id}/crop",
+        headers=yume_user_99,
+        json={"x": 0.25, "y": 0.25, "width": 0.5, "height": 0.5},
+    )
+    assert other_crop.status_code == 404
 
     # 4) 다른 YUME 사용자(99)는 404 격리
     other = client.get(f"/api/v1/internal/analyses/{job_id}", headers=yume_user_99)

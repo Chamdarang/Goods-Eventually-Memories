@@ -29,7 +29,7 @@ sequenceDiagram
 
     C->>A: POST /analyses (이미지 + Idempotency-Key)
     A->>DB: 1) Idempotency-Key 중복 확인
-    A->>R: 2) Rate Limit 차감 (분당 5 / 일 50)
+    A->>R: 2) Rate Limit 차감 (분당 20 / 일 50)
     A->>DB: 3) AnalysisJob(QUEUED, enqueued_at=NULL) 커밋
     A->>R: 4) Celery 태스크 발행 (LPUSH)
     A->>DB: 5) enqueued_at = NOW() 기록
@@ -82,7 +82,7 @@ sequenceDiagram
 - **상황**: AI API가 일시적 `429`/`503`/타임아웃을 낼 때는 자동 재시도가 필요하지만, 정책 위반(`CONTENT_POLICY_BLOCKED`) 같은 영구 오류는 재시도해 봐야 소용없습니다. 또 서버 실패로 분석이 안 됐는데 일일 50회 횟수가 깎이면 억울합니다.
 - **해결** (`tasks.py`, `rate_limit.py`):
   - 일시 오류는 최대 2회 지수 백오프(5초 → 15초)로 `next_retry_at`을 기록하고 Celery `countdown`으로 직접 재예약합니다. (재예약 유실 시 재조정 배치가 안전망)
-  - 최종 `FAILED`로 마감될 때는 `RETURNING user_id`로 단 1회만 **일일 50회 카운터를 자동 환급**합니다. (분당 5회 카운터는 DoS 방어용으로 유지)
+  - 최종 `FAILED`로 마감될 때는 `RETURNING user_id`로 단 1회만 **일일 50회 카운터를 자동 환급**합니다. (분당 20회 카운터는 DoS 방어용으로 유지)
 
 ### 문제 ⑤ 만료 배치 ↔ 굿즈 저장 경쟁 (데이터 유실 방지)
 - **상황**: 24시간 만료 배치가 `SELECT`로 삭제 대상을 뽑아둔 직후, 사용자가 "저장하기"를 눌러 `SAVED`로 바꿈 → 배치가 방금 저장된 굿즈의 이미지를 삭제해 버림!
@@ -107,7 +107,7 @@ GEM에서 Redis 7 컨테이너(`gem-redis`)는 하나의 인스턴스 안에서 
 
 ### 왜 Rate Limit에 Lua 스크립트를 썼나요? (`rate_limit.py`)
 - 만약 Python에서 `GET`(현재 값 확인) → `INCR`(증가) → `EXPIRE`(만료 설정)를 3번 따로 호출하면, 그 사이에 다른 요청이 끼어들어 한도를 초과하거나 TTL이 영원히 안 붙는 버그가 생깁니다.
-- Redis는 **싱글 스레드**로 명령을 실행하며 **Lua 스크립트(`client.eval`) 1개를 원자적(Atomic)**으로 처리하므로, "분당 5회 & 일 50회 동시 검사 + 차감 + TTL 설정"이 경쟁 조건 없이 한 번에 실행됩니다.
+- Redis는 **싱글 스레드**로 명령을 실행하며 **Lua 스크립트(`client.eval`) 1개를 원자적(Atomic)**으로 처리하므로, "분당 20회 & 일 50회 동시 검사 + 차감 + TTL 설정"이 경쟁 조건 없이 한 번에 실행됩니다.
 
 ### 왜 `--appendonly yes` (AOF 영속화)를 켰나요? (`docker-compose.yml`)
 - Redis는 기본이 메모리 저장소라 컨테이너가 재시작되면 큐에 쌓인 작업과 일일 Rate Limit 카운터가 날아갈 수 있습니다.

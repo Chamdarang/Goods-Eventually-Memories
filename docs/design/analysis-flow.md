@@ -39,7 +39,7 @@ stateDiagram-v2
 ### ① 분석 요청 (`POST /api/v1/analyses`)
 1. 프론트엔드에서 긴 변 1024px로 리사이징된 이미지를 Multipart로 전송 (`Idempotency-Key` 헤더 포함).
 2. FastAPI에서 인증 확인 후 **`Idempotency-Key` 중복 확인을 먼저 수행**: 동일 키의 기존 요청이 있으면 Rate Limit을 차감하지 않고 기존 `job_id` 반환.
-3. 신규 요청에 대해서만 Redis Rate Limit 검사 및 차감 (사용자당 **분당 5회 / 일 50회**, KST 자정 리셋, 서버 자동 재시도는 미차감).
+3. 신규 요청에 대해서만 Redis Rate Limit 검사 및 차감 (사용자당 **분당 20회 / 일 50회**, KST 자정 리셋, 서버 자동 재시도는 미차감).
 4. 파일 검증(실제 이미지 디코딩, 허용 포맷·해상도·용량 상한) 후 S3 단일 경로(`images/{user_id}/{job_id}.<ext>`)에 업로드.
 5. PostgreSQL에 `AnalysisJob(status='QUEUED', queued_at=NOW(), enqueued_at=NULL)` 저장 및 커밋.
    - DB 저장 실패 또는 동시 중복 요청으로 `UNIQUE(user_id, idempotency_key)` 충돌이 발생하면, 방금 업로드한 자기 S3 객체를 즉시 보상 삭제하고(중복 충돌 시 중복 차감된 Rate Limit 카운터도 보상), 충돌 케이스에서는 기존 `job_id`를 반환한다.

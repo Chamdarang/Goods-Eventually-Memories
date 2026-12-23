@@ -22,7 +22,7 @@ Base Path: `/api/v1`
 {
   "error": {
     "code": "RATE_LIMIT_EXCEEDED",
-    "message": "분당 분석 요청 한도(5회)를 초과했습니다. 잠시 후 다시 시도해 주세요.",
+    "message": "분당 분석 요청 한도(20회)를 초과했습니다. 잠시 후 다시 시도해 주세요.",
     "details": {
       "retry_after_seconds": 42
     }
@@ -97,7 +97,7 @@ Base Path: `/api/v1`
   "created_at": "2026-12-09T02:20:00Z"
 }
 ```
-- **주요 에러**: `400`(잘못된 MIME/용량 초과), `429`(분당 5회 또는 일 50회 초과)
+- **주요 에러**: `400`(잘못된 MIME/용량 초과), `429`(분당 20회 또는 일 50회 초과)
 
 #### `GET /analyses/{job_id}`
 - LLM 원본 응답(`analysis_jobs.result_json`)을 그대로 노출하지 않고, 프론트 수정 폼에 바로 바인딩할 정제 DTO(`suggestion`)로 변환해 반환한다.
@@ -114,6 +114,7 @@ Base Path: `/api/v1`
     "features": ["파란색·흰색", "아크릴", "모자를 쓴 고양이", "문구: OSAKA"],
     "tags": ["고양이", "아크릴", "파란색", "OSAKA"],
     "acquired_place": "오사카",
+    "suggested_crop": { "x": 0.1288, "y": 0.0824, "width": 0.7424, "height": 0.8352 },
     "needs_review": true,
     "review_reason": "고리나 뒷면 자석 부분이 사진에 보이지 않아 확인이 필요합니다."
   },
@@ -126,7 +127,7 @@ Base Path: `/api/v1`
 - `FAILED` 상태에서는 `error: { "code": "...", "message": "...", "retryable": true | false }`를 반환한다.
   - `retryable: true`: 일시 오류 (`AI_TIMEOUT`, `AI_RATE_LIMIT`, `AI_UPSTREAM_ERROR`, `WORKER_TIMEOUT`, `QUEUE_UNAVAILABLE`)
   - `retryable: false`: 영구 오류 (`INVALID_IMAGE`, `CONTENT_POLICY_BLOCKED`)
-- `GET /analyses/pending`: 본인 소유이며 `status IN ('QUEUED', 'PROCESSING', 'SUCCEEDED', 'FAILED') AND (expires_at IS NULL OR expires_at > NOW())`인 최근 작업(최대 10건, `created_at DESC`)을 반환해 새로고침·재접속 시 미저장 분석을 이어서 진행할 수 있게 한다.
+- `GET /analyses/pending`: 본인 소유이며 `status IN ('QUEUED', 'PROCESSING', 'SUCCEEDED', 'FAILED') AND (expires_at IS NULL OR expires_at > NOW())`인 최근 작업(최대 30건, `created_at DESC`)을 반환해 새로고침·재접속 및 대량 배치 분석 후 미저장 분석을 이어서 진행할 수 있게 한다.
 
 #### `POST /analyses/{job_id}/retry`
 - 본인 소유이며 `status == "FAILED"`이고 `retryable == true`인 만료 전 작업만 허용.
@@ -156,9 +157,11 @@ Base Path: `/api/v1`
   "memo": "도톤보리 기념품 가게에서 구매",
   "acquired_date": "2026-10-15",
   "acquired_place": "오사카 도톤보리",
-  "is_favorite": true
+  "is_favorite": true,
+  "crop_rect": { "x": 0.13, "y": 0.08, "width": 0.74, "height": 0.84 }
 }
 ```
+- **선택 크롭(`crop_rect`)**: AI 추천 크롭(`suggested_crop`) 또는 사용자가 조정한 정규화 좌표(`0..1`)를 전달하면, 백엔드가 DB 잠금 밖에서 Pillow로 크롭·업로드한 뒤 저장 트랜잭션에서 구 원본에 대한 `EXPIRING` 정리 레코드(`error_code="IMAGE_CLEANUP"`, 통계 집계 제외)를 함께 커밋하고 삭제한다.
 - **검증**: `analysis_job_id`가 본인 소유이며 `status IN ('SUCCEEDED', 'FAILED')`이고 만료 전(`expires_at IS NULL OR expires_at > NOW()`)이어야 함 (분석 실패 시에도 만료 전이면 업로드된 사진으로 사용자가 직접 입력해 저장 허용. 이미 `SAVED`면 `409 Conflict`, `EXPIRING`/`EXPIRED` 또는 `expires_at <= NOW()`면 `410 Gone`). `category`는 확정 8종(`KEYRING`~`OTHER`) 중 하나여야 하며 `NEEDS_REVIEW`는 저장 불가(`400 Bad Request`).
 - **태그 제한**: 굿즈당 최대 10개, 개별 태그 최대 40자, 앞뒤 공백 trim 및 영문 소문자 정규화.
 

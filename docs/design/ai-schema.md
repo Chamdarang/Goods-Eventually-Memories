@@ -30,6 +30,7 @@
   "category_candidates": ["KEYRING", "MAGNET"],
   "suggested_name": "파란 모자를 쓴 고양이 아크릴 굿즈",
   "suggested_place": "오사카",
+  "subject_bbox": [180, 140, 820, 860],
   "features": {
     "colors": ["파란색", "흰색"],
     "materials": ["아크릴"],
@@ -51,6 +52,7 @@
 | `category_candidates` | `list[GoodsCategory]` (0~2개) | O | 유력 후보 종류 (`NEEDS_REVIEW` 시 원클릭 선택 UI용) |
 | `suggested_name` | `str` (1~50자) | O | 한국어 이름 제안. 식별 가능한 캐릭터·IP·랜드마크는 고유명사 적극 반영, 불확실 시 외형 특징 기반 작성 |
 | `suggested_place` | `str \| null` (최대 200자) | O | 사진 속 지명·신사·매장 로고나 웹 검색 단서로 획득 장소가 명확히 특정될 때만 제안 (미상 시 `null`) |
+| `subject_bbox` | `list[int] \| null` (`[x1, y1, x2, y2]`) | O | 사진 속 주인공 굿즈(키링 고리·체인 포함) 영역의 0~1000 정규화 정수 좌표. 특정 불가 시 `null` (백엔드에서 사방 8% 여백 추가 후 `suggested_crop`으로 변환) |
 | `features.colors` | `list[str]` (0~3개) | O | 눈에 보이는 주요 색상 |
 | `features.materials` | `list[str]` (0~3개) | O | 추정 재질 (아크릴, 금속, PVC, 천/봉제, 종이 등) |
 | `features.motif` | `str` | O | 보이는 대상·캐릭터·모양 한 줄 설명 |

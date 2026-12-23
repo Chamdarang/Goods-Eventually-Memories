@@ -36,7 +36,7 @@
    - DB `QUEUED` 커밋 후 큐 발행 실패·타임아웃 시 `FAILED`로 덮어쓰지 않고 `enqueued_at = NULL`을 유지해 재조정 배치로 복구한다.
    - 워커 완료, 고착 복구 배치, 수동 재시도는 모두 `status`와 `attempt_no` 조건부 UPDATE를 사용해 좀비 워커 및 배치 간 덮어쓰기를 차단한다.
    - 대기 시간 기준은 `created_at`이 아닌 `queued_at`과 `next_retry_at`을 사용한다.
-5. **멱등성과 Rate Limit**: `POST /api/v1/analyses`는 `Idempotency-Key` 중복 확인을 Rate Limit 차감보다 먼저 수행한다. 분석 Rate Limit(분당 5회 / 일 50회, KST 자정 리셋)은 Redis 장애 시 Fail-Closed(`503`).
+5. **멱등성과 Rate Limit**: `POST /api/v1/analyses`는 `Idempotency-Key` 중복 확인을 Rate Limit 차감보다 먼저 수행한다. 분석 Rate Limit(분당 20회 / 일 50회, KST 자정 리셋)은 Redis 장애 시 Fail-Closed(`503`).
 6. **인증 및 장애 격리**: 아이디(`username`)/비밀번호 로그인(이메일 미수집). Access Token(30분, Bearer) + Refresh Token(7일, HttpOnly Cookie, PostgreSQL `refresh_tokens`에 SHA-256 해시 저장 + 단일 트랜잭션 원자적 Rotation). Redis 장애 시에도 로그인·재발급·컬렉션 조회·수정·삭제는 정상 동작해야 한다.
 7. **소유권 및 데이터 제약**: 모든 단건 리소스·Presigned URL 발급 시 `user_id` 본인 소유 검증(타인 리소스는 `404`). `goods_items` 저장 시 `NEEDS_REVIEW`는 미허용(확정 8종 필수).
 8. **AI 출력 분리**: AI 원본 JSON은 `analysis_jobs.result_json`에 보존하고, API 응답은 프론트 폼용 정제 DTO(`suggestion`)로 변환해 반환한다.

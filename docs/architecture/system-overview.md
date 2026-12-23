@@ -46,7 +46,7 @@ GEM은 **PostgreSQL**과 **Redis**의 역할을 명확히 분리해, Redis가 �
 | 저장소 | 담당 데이터 | 장애 시 영향 |
 |---|---|---|
 | **PostgreSQL** | 사용자(`users`), 리프레시 토큰(`refresh_tokens`), 분석 작업(`analysis_jobs`), 과금 AI 호출 로그(`ai_call_logs`), 굿즈(`goods_items`), 태그(`tags`, `goods_item_tags`) | 핵심 영속 저장소 (전체 서비스 중단) |
-| **Redis** | Rate Limit 카운터(로그인 분당 10회, 분석 분당 5/일 50회), 월간 검색 쿼터(Google Vision 950회, OpenAI `web_search` 200회), Celery 작업 큐 브로커 | **AI 분석·외부 검색 보강만 Fail-Closed 차단**.<br>로그인(Fail-Open)·토큰 재발급·컬렉션 조회/수정/삭제는 **100% 정상 동작** |
+| **Redis** | Rate Limit 카운터(로그인 분당 10회, 분석 분당 20/일 50회), 월간 검색 쿼터(Google Vision 950회, OpenAI `web_search` 200회), Celery 작업 큐 브로커 | **AI 분석·외부 검색 보강만 Fail-Closed 차단**.<br>로그인(Fail-Open)·토큰 재발급·컬렉션 조회/수정/삭제는 **100% 정상 동작** |
 | **Storage (Local / S3)** | 긴 변 1024px로 리사이징된 단일 이미지 (`images/{user_id}/{job_id}.<ext>`) | 저장·삭제는 DB 상태(`EXPIRING`)를 먼저 커밋해 정합성 보장 |
 
 ---
@@ -102,10 +102,10 @@ GEM은 **PostgreSQL**과 **Redis**의 역할을 명확히 분리해, Redis가 �
 | `api/client.ts` | `credentials: 'include'`, Bearer 첨부, `401` 시 단일 Promise Refresh 자동 재발급 |
 | `utils/imageResize.ts` | 브라우저 Canvas 기반 1024px 리사이징, 사용자 영역 크롭(`cropImageBlob`), SHA-256 해시 계산 |
 | `components/AuthView.tsx` | 아이디 로그인·회원가입 화면 |
-| `components/UploadAnalyzeView.tsx` | 다중 업로드·드래그 앤 드롭·`Ctrl+V`·웹캠·중복 경고, 등록 화면 유지 + 미저장 배너 폴링, 결과 수정·저장 |
+| `components/UploadAnalyzeView.tsx` | 다중 업로드(최대 20장)·드래그 앤 드롭·`Ctrl+V`·중복 경고, 등록 화면 유지 + 미저장 배너 폴링, AI `subject_bbox` 크롭 제안·수정·저장 |
 | `components/ImageCropModal.tsx` | 포인터(터치/마우스) 기반 영역 자르기 및 비율 프리셋(`자유`, `1:1`, `4:3`, `3:4`) 모달 |
-| `components/UploadQueuePreview.tsx` & `PendingJobsBanner.tsx` | 다중 업로드 대기열 프리뷰 및 진행 중·미저장 분석 작업 상단 배너 |
-| `components/CameraModal.tsx` | `getUserMedia` 실시간 웹캠 촬영 모달 |
+| `components/UploadQueuePreview.tsx` & `PendingJobsBanner.tsx` | 다중 업로드 대기열 프리뷰 및 진행 중·완료 분석 작업 상단 배너(원클릭 연속 검토 지원) |
+| `components/CameraModal.tsx` | `getUserMedia` 연속 촬영 모달(최대 20장, 셔터 플래시 · 썸네일 즉시 삭제) |
 | `components/CollectionView.tsx` & `GoodsDetailModal.tsx` | 컬렉션 그리드, 통합 검색·정렬·필터, 상세·수정·사진 교체·삭제 모달 |
 | `components/StatsView.tsx` & `AccountModal.tsx` | 분석 비용·성공률·쿼터 통계 대시보드 및 닉네임·비밀번호·탈퇴 계정 관리 모달 |
 
